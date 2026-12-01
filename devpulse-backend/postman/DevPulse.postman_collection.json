@@ -1,0 +1,244 @@
+{
+  "info": {
+    "name": "DevPulse Backend API v1",
+    "_postman_id": "a7a3e6b0-4f7c-4d8e-b77a-2026devpulse01",
+    "description": "REST API collection for DevPulse - Developer Productivity & Code Quality Platform",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "token", "value": "" },
+    { "key": "projectId", "value": "1" },
+    { "key": "repositoryId", "value": "1" },
+    { "key": "issueId", "value": "1" },
+    { "key": "taskId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "1. Auth",
+      "item": [
+        {
+          "name": "Register User",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"alice.dev\",\n  \"email\": \"alice@devpulse.io\",\n  \"password\": \"StrongPass123!\",\n  \"fullName\": \"Alice Johnson\",\n  \"jobTitle\": \"Senior Java Engineer\",\n  \"githubUsername\": \"alice-gh\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.accessToken) { pm.collectionVariables.set('token', res.accessToken); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"alice@devpulse.io\",\n  \"password\": \"StrongPass123!\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Users",
+      "item": [
+        {
+          "name": "Get Current Profile",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/api/v1/users/me"
+          }
+        },
+        {
+          "name": "Update Current Profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/users/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Alice Johnson\",\n  \"jobTitle\": \"Principal Java Architect\",\n  \"githubUsername\": \"alice-gh\",\n  \"avatarUrl\": \"https://avatars.githubusercontent.com/u/1?v=4\",\n  \"bio\": \"Distributed systems & code quality\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List Users (Filtered & Paginated)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/api/v1/users?page=0&size=10&sort=createdAt,desc"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Projects",
+      "item": [
+        {
+          "name": "Create Project",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/projects",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"DevPulse Core Platform\",\n  \"projectKey\": \"DPC\",\n  \"description\": \"Core developer productivity analytics backend\",\n  \"status\": \"ACTIVE\",\n  \"startDate\": \"2026-11-01\",\n  \"targetEndDate\": \"2027-03-31\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List Projects",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/api/v1/projects?status=ACTIVE&page=0&size=10"
+          }
+        },
+        {
+          "name": "Add Project Member",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/projects/{{projectId}}/members",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": 2,\n  \"projectRole\": \"DEVELOPER\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Repositories",
+      "item": [
+        {
+          "name": "Connect Repository",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/repositories",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": 1,\n  \"name\": \"spring-petclinic\",\n  \"fullName\": \"spring-projects/spring-petclinic\",\n  \"provider\": \"GITHUB\",\n  \"repoUrl\": \"https://github.com/spring-projects/spring-petclinic\",\n  \"defaultBranch\": \"main\",\n  \"primaryLanguage\": \"Java\",\n  \"description\": \"Sample Spring Boot application\",\n  \"isPrivate\": false\n}"
+            }
+          }
+        },
+        {
+          "name": "Sync Repository with GitHub",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/api/v1/repositories/{{repositoryId}}/sync"
+          }
+        },
+        {
+          "name": "List Repository Commits",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/api/v1/repositories/{{repositoryId}}/commits?page=0&size=10"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Issues",
+      "item": [
+        {
+          "name": "Create Issue",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/issues",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": 1,\n  \"repositoryId\": 1,\n  \"assigneeId\": 1,\n  \"title\": \"N+1 query in commit listing\",\n  \"description\": \"Fetch join needed for repository author lookup\",\n  \"issueType\": \"PERFORMANCE\",\n  \"priority\": \"HIGH\",\n  \"severity\": \"MAJOR\",\n  \"dueDate\": \"2026-12-10\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Resolve Issue",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/issues/{{issueId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"RESOLVED\",\n  \"resolutionNotes\": \"Added EntityGraph on CommitRepository\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Tasks & Reports",
+      "item": [
+        {
+          "name": "Create Task",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/tasks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": 1,\n  \"issueId\": 1,\n  \"assigneeId\": 1,\n  \"title\": \"Benchmark pagination query\",\n  \"description\": \"Verify query plan on 10k rows\",\n  \"priority\": \"HIGH\",\n  \"estimatedHours\": 6,\n  \"dueDate\": \"2026-12-05\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Generate Project Report",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/v1/reports/generate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": 1,\n  \"title\": \"Sprint 1 Productivity Report\",\n  \"reportType\": \"DEVELOPER_PRODUCTIVITY\",\n  \"periodStart\": \"2026-11-01\",\n  \"periodEnd\": \"2026-11-30\"\n}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

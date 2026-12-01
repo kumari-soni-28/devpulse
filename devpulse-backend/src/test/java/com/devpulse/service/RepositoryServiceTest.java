@@ -1,0 +1,228 @@
+package com.devpulse.service;
+
+import com.devpulse.dto.request.RepositoryRequest;
+import com.devpulse.dto.request.RepositoryUpdateRequest;
+import com.devpulse.dto.response.RepositoryResponse;
+import com.devpulse.entity.Project;
+import com.devpulse.entity.Repository;
+import com.devpulse.entity.Role;
+import com.devpulse.entity.User;
+import com.devpulse.entity.enums.*;
+import com.devpulse.exception.DuplicateResourceException;
+import com.devpulse.integration.GitHubIntegrationClient;
+import com.devpulse.integration.GitHubSyncSnapshot;
+import com.devpulse.mapper.IssueMapper;
+import com.devpulse.mapper.RepositoryMapper;
+import com.devpulse.repository.*;
+import com.devpulse.security.CustomUserDetails;
+import com.devpulse.security.TokenEncryptionService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class RepositoryServiceTest {
+
+    @Mock
+    private RepositoryEntityRepository repositoryEntityRepository;
+    @Mock
+    private CommitRepository commitRepository;
+    @Mock
+    private PullRequestRepository pullRequestRepository;
+    @Mock
+    private IssueRepository issueRepository;
+    @Mock
+    private UserRepository userRepository;
+    @Mock
+    private GitHubConnectionRepository gitHubConnectionRepository;
+    @Mock
+    private TokenEncryptionService tokenEncryptionService;
+    @Mock
+    private ProjectService projectService;
+    @Mock
+    private UserService userService;
+    @Mock
+    private GitHubIntegrationClient gitHubIntegrationClient;
+    @Mock
+    private ActivityLogService activityLogService;
+
+    private RepositoryService repositoryService;
+    private User actor;
+    private Project project;
+
+    @BeforeEach
+    void setUp() {
+        repositoryService = new RepositoryService(
+            repositoryEntityRepository,
+            commitRepository,
+            pullRequestRepository,
+            issueRepository,
+            userRepository,
+            gitHubConnectionRepository,
+            tokenEncryptionService,
+            projectService,
+            userService,
+            gitHubIntegrationClient,
+            new RepositoryMapper(),
+            new IssueMapper(),
+            activityLogService
+        );
+
+        actor = new User();
+        actor.setId(1L);
+        actor.setUsername("pm.user");
+        actor.setEmail("pm@devpulse.io");
+        actor.setFullName("PM User");
+        actor.setPasswordHash("hashed");
+        actor.setActive(true);
+        actor.setRoles(Set.of(new Role(RoleName.PROJECT_MANAGER, "PM")));
+
+        project = new Project();
+        project.setId(10L);
+        project.setProjectKey("DP");
+        project.setName("DevPulse");
+
+        CustomUserDetails principal = new CustomUserDetails(actor);
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
+        );
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void addRepository_ShouldSaveAndReturnResponse() {
+        RepositoryRequest request = new RepositoryRequest(
+            10L, "devpulse-api", "devpulse-org/devpulse-api",
+            GitProvider.GITHUB, "https://github.com/devpulse-org/devpulse-api",
+            "main", "Java", "Main API repo", false
+        );
+
+        when(projectService.findProjectOrThrow(10L)).thenReturn(project);
+        when(repositoryEntityRepository.existsByRepoUrlIgnoreCase(request.repoUrl())).thenReturn(false);
+        when(repositoryEntityRepository.existsByProjectIdAndFullNameIgnoreCase(10L, request.fullName())).thenReturn(false);
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> {
+            Repository r = inv.getArgument(0);
+            r.setId(77L);
+            return r;
+        });
+        when(userService.findUserOrThrow(1L)).thenReturn(actor);
+
+        RepositoryResponse response = repositoryService.addRepository(request);
+
+        assertEquals(77L, response.id());
+        assertEquals(SyncStatus.PENDING, response.syncStatus());
+        assertEquals("devpulse-org/devpulse-api", response.fullName());
+        assertEquals("devpulse-org", response.githubOwner());
+    }
+
+    @Test
+    void addRepository_ShouldRejectDuplicateUrl() {
+        RepositoryRequest request = new RepositoryRequest(
+            10L, "devpulse-api", "devpulse-org/devpulse-api",
+            GitProvider.GITHUB, "https://github.com/devpulse-org/devpulse-api",
+            "main", "Java", null, false
+        );
+        when(projectService.findProjectOrThrow(10L)).thenReturn(project);
+        when(repositoryEntityRepository.existsByRepoUrlIgnoreCase(request.repoUrl())).thenReturn(true);
+
+        assertThrows(DuplicateResourceException.class, () -> repositoryService.addRepository(request));
+    }
+
+    @Test
+    void updateRepository_ShouldUpdateMetadata() {
+        Repository existing = new Repository();
+        existing.setId(77L);
+        existing.setProject(project);
+        existing.setName("old");
+        existing.setFullName("org/old");
+        existing.setRepoUrl("https://github.com/org/old");
+        existing.setProvider(GitProvider.GITHUB);
+        existing.setDefaultBranch("master");
+
+        when(repositoryEntityRepository.findById(77L)).thenReturn(Optional.of(existing));
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userService.findUserOrThrow(1L)).thenReturn(actor);
+
+        RepositoryResponse updated = repositoryService.updateRepository(
+            77L, new RepositoryUpdateRequest("new-name", "main", "Java 17", "Updated desc", true)
+        );
+
+        assertEquals("new-name", updated.name());
+        assertEquals("main", updated.defaultBranch());
+        assertTrue(updated.isPrivate());
+    }
+
+    @Test
+    void syncRepository_ShouldImportCommitsPullRequestsAndIssues() {
+        Repository repo = new Repository();
+        repo.setId(77L);
+        repo.setProject(project);
+        repo.setName("devpulse-api");
+        repo.setFullName("devpulse-org/devpulse-api");
+        repo.setRepoUrl("https://github.com/devpulse-org/devpulse-api");
+        repo.setProvider(GitProvider.GITHUB);
+        repo.setDefaultBranch("main");
+
+        GitHubSyncSnapshot snapshot = new GitHubSyncSnapshot(
+            "devpulse-org",
+            "main",
+            "Java",
+            "Synced description",
+            false,
+            42,
+            7,
+            3,
+            List.of(new GitHubSyncSnapshot.GitHubCommitData(
+                "abc123def", "feat: add jwt auth", "Alice", "alice@devpulse.io", "alice-gh", Instant.now()
+            )),
+            List.of(new GitHubSyncSnapshot.GitHubPullRequestData(
+                12, "Add Security Config", "Implements JWT filter", PullRequestState.MERGED,
+                "feat/jwt", "main", "alice-gh", Instant.now(), Instant.now()
+            )),
+            List.of(new GitHubSyncSnapshot.GitHubIssueData(
+                5, "Fix NPE on startup", "Stack trace", IssueStatus.OPEN,
+                "https://github.com/devpulse-org/devpulse-api/issues/5", "alice-gh", null, List.of("bug", "high"), null
+            )),
+            new GitHubSyncSnapshot.GitHubRateLimitInfo(5000, 4990, Instant.now().plusSeconds(3600))
+        );
+
+        when(repositoryEntityRepository.findById(77L)).thenReturn(Optional.of(repo));
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gitHubConnectionRepository.findByUserId(1L)).thenReturn(Optional.empty());
+        when(gitHubIntegrationClient.fetchRepositorySnapshot(eq("devpulse-org/devpulse-api"), isNull())).thenReturn(snapshot);
+        when(commitRepository.existsByRepositoryIdAndCommitSha(77L, "abc123def")).thenReturn(false);
+        when(pullRequestRepository.findByRepositoryIdAndPrNumber(77L, 12)).thenReturn(Optional.empty());
+        when(issueRepository.findByRepositoryIdAndExternalIssueNumber(77L, 5)).thenReturn(Optional.empty());
+        when(userRepository.findByGithubUsernameIgnoreCase("alice-gh")).thenReturn(Optional.of(actor));
+        when(userService.findUserOrThrow(1L)).thenReturn(actor);
+
+        RepositoryResponse synced = repositoryService.syncRepository(77L);
+
+        assertEquals(SyncStatus.SYNCED, synced.syncStatus());
+        assertEquals(42, synced.starsCount());
+        assertEquals("devpulse-org", synced.githubOwner());
+        assertNotNull(synced.lastSyncedAt());
+        verify(commitRepository).save(any());
+        verify(pullRequestRepository).save(any());
+        verify(issueRepository).save(any());
+    }
+}

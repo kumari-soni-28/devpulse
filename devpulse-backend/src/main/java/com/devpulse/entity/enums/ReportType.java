@@ -1,0 +1,11 @@
+package com.devpulse.entity.enums;
+
+public enum ReportType {
+    WEEKLY_PROJECT,
+    MONTHLY_PROJECT,
+    SPRINT_SUMMARY,
+    CODE_QUALITY,
+    DEVELOPER_PRODUCTIVITY,
+    REPOSITORY_PERFORMANCE,
+    ISSUE_RESOLUTION
+}

@@ -1,0 +1,166 @@
+package com.devpulse.security;
+
+import com.devpulse.config.AppProperties;
+import com.devpulse.config.ProductionSecurityValidator;
+import com.devpulse.dto.request.GitHubOAuthCallbackRequest;
+import com.devpulse.entity.GitHubOAuthState;
+import com.devpulse.entity.Project;
+import com.devpulse.entity.Role;
+import com.devpulse.entity.User;
+import com.devpulse.entity.enums.RoleName;
+import com.devpulse.exception.BadRequestException;
+import com.devpulse.integration.GitHubIntegrationClient;
+import com.devpulse.repository.*;
+import com.devpulse.service.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class SecurityAndSchedulerTest {
+
+    @Mock
+    private GitHubConnectionRepository connectionRepository;
+    @Mock
+    private GitHubOAuthStateRepository oauthStateRepository;
+    @Mock
+    private RepositoryEntityRepository repositoryEntityRepository;
+    @Mock
+    private UserService userService;
+    @Mock
+    private UserRepository userRepository;
+    @Mock
+    private RepositoryService repositoryService;
+    @Mock
+    private GitHubIntegrationClient gitHubClient;
+    @Mock
+    private ActivityLogService activityLogService;
+
+    @Mock
+    private ProjectRepository projectRepository;
+    @Mock
+    private ProjectHealthSnapshotRepository snapshotRepository;
+    @Mock
+    private ProjectHealthService projectHealthService;
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void tokenEncryptionService_ShouldEncryptWithDedicatedKeyAndDecryptLegacyTokens() {
+        AppProperties legacyProps = new AppProperties();
+        legacyProps.getSecurity().getJwt().setSecret("ZGV2cHVsc2UtdGVzdC1zZWNyZXQta2V5LWZvci1qdW5pdC1zdWl0ZS1vbmx5LTIwMjY=");
+        TokenEncryptionService legacyService = new TokenEncryptionService(legacyProps);
+        String legacyCiphertext = legacyService.encrypt("gho_legacy_token_123");
+
+        AppProperties dedicatedProps = new AppProperties();
+        dedicatedProps.getSecurity().getJwt().setSecret("ZGV2cHVsc2UtdGVzdC1zZWNyZXQta2V5LWZvci1qdW5pdC1zdWl0ZS1vbmx5LTIwMjY=");
+        dedicatedProps.getGithub().setTokenEncryptionKey("dedicated-production-aes-key-2026-strong");
+        TokenEncryptionService rotatedService = new TokenEncryptionService(dedicatedProps);
+
+        String newCiphertext = rotatedService.encrypt("gho_new_token_456");
+        assertEquals("gho_new_token_456", rotatedService.decrypt(newCiphertext));
+        assertEquals("gho_legacy_token_123", rotatedService.decrypt(legacyCiphertext));
+        assertThrows(IllegalStateException.class, () -> legacyService.decrypt(newCiphertext));
+    }
+
+    @Test
+    void productionSecurityValidator_ShouldBlockWeakSecretsInProd() {
+        AppProperties props = new AppProperties();
+        props.getSecurity().getJwt().setSecret("short-insecure");
+        MockEnvironment env = new MockEnvironment().withProperty("spring.datasource.password", "strong-db-pass");
+        ProductionSecurityValidator validator = new ProductionSecurityValidator(props, env);
+
+        assertThrows(IllegalStateException.class, validator::validateProductionConfiguration);
+
+        props.getSecurity().getJwt().setSecret("cHJvZHVjdGlvbi1qd3Qtc2VjcmV0LWtleS1tdXN0LWJlLWF0LWxlYXN0LTMyLWJ5dGVz");
+        MockEnvironment weakDbEnv = new MockEnvironment().withProperty("spring.datasource.password", "postgres");
+        assertThrows(IllegalStateException.class,
+            () -> new ProductionSecurityValidator(props, weakDbEnv).validateProductionConfiguration());
+    }
+
+    @Test
+    void gitHubOAuthService_ShouldRejectReusedAndExpiredStates() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("dev.one");
+        user.setEmail("dev@devpulse.io");
+        user.setPasswordHash("x");
+        user.setActive(true);
+        user.setRoles(Set.of(new Role(RoleName.DEVELOPER, "Dev")));
+        CustomUserDetails principal = new CustomUserDetails(user);
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
+        );
+
+        AppProperties props = new AppProperties();
+        props.getGithub().setTokenEncryptionKey("test-token-encryption-key-for-oauth-unit-tests");
+        GitHubOAuthService service = new GitHubOAuthService(
+            props, connectionRepository, oauthStateRepository, repositoryEntityRepository,
+            userService, userRepository, repositoryService, gitHubClient,
+            new TokenEncryptionService(props), activityLogService
+        );
+
+        GitHubOAuthState usedState = new GitHubOAuthState();
+        usedState.setStateToken("used-state");
+        usedState.setUser(user);
+        usedState.setUsed(true);
+        usedState.setExpiresAt(Instant.now().plusSeconds(300));
+        when(oauthStateRepository.findByStateToken("used-state")).thenReturn(Optional.of(usedState));
+
+        assertThrows(BadRequestException.class,
+            () -> service.completeOAuthCallback(new GitHubOAuthCallbackRequest("code1", "used-state")));
+
+        GitHubOAuthState expiredState = new GitHubOAuthState();
+        expiredState.setStateToken("expired-state");
+        expiredState.setUser(user);
+        expiredState.setUsed(false);
+        expiredState.setExpiresAt(Instant.now().minusSeconds(10));
+        when(oauthStateRepository.findByStateToken("expired-state")).thenReturn(Optional.of(expiredState));
+
+        assertThrows(BadRequestException.class,
+            () -> service.completeOAuthCallback(new GitHubOAuthCallbackRequest("code2", "expired-state")));
+    }
+
+    @Test
+    void projectHealthScheduler_ShouldSkipDuplicatesAndIsolateErrors() {
+        AppProperties props = new AppProperties();
+        props.getHealth().setAutoSnapshotEnabled(true);
+        props.getHealth().setSnapshotPeriodHours(24);
+
+        Project p1 = new Project();
+        p1.setId(1L);
+        p1.setProjectKey("P1");
+        Project p2 = new Project();
+        p2.setId(2L);
+        p2.setProjectKey("P2");
+
+        when(projectRepository.findAll()).thenReturn(List.of(p1, p2));
+        when(snapshotRepository.existsByProjectIdAndRecordedAtAfter(eq(1L), any(Instant.class))).thenReturn(true);
+        when(snapshotRepository.existsByProjectIdAndRecordedAtAfter(eq(2L), any(Instant.class))).thenReturn(false);
+
+        ProjectHealthScheduler scheduler = new ProjectHealthScheduler(
+            props, projectRepository, snapshotRepository, projectHealthService
+        );
+        scheduler.captureScheduledSnapshots();
+
+        verify(projectHealthService, never()).captureSnapshot(1L);
+        verify(projectHealthService, times(1)).captureSnapshot(2L);
+    }
+}

@@ -1,0 +1,259 @@
+package com.devpulse.service;
+
+import com.devpulse.dto.request.ProjectMemberRequest;
+import com.devpulse.dto.request.ProjectRequest;
+import com.devpulse.dto.request.UpdateMemberRoleRequest;
+import com.devpulse.dto.response.PagedResponse;
+import com.devpulse.dto.response.ProjectMemberResponse;
+import com.devpulse.dto.response.ProjectResponse;
+import com.devpulse.entity.Project;
+import com.devpulse.entity.ProjectMember;
+import com.devpulse.entity.User;
+import com.devpulse.entity.enums.ProjectRole;
+import com.devpulse.entity.enums.ProjectStatus;
+import com.devpulse.exception.BadRequestException;
+import com.devpulse.exception.DuplicateResourceException;
+import com.devpulse.exception.ForbiddenOperationException;
+import com.devpulse.exception.ResourceNotFoundException;
+import com.devpulse.mapper.ProjectMapper;
+import com.devpulse.repository.ProjectMemberRepository;
+import com.devpulse.repository.ProjectRepository;
+import com.devpulse.security.SecurityUtils;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+@Service
+public class ProjectService {
+
+    private final ProjectRepository projectRepository;
+    private final ProjectMemberRepository projectMemberRepository;
+    private final UserService userService;
+    private final ProjectMapper projectMapper;
+    private final ActivityLogService activityLogService;
+
+    public ProjectService(
+            ProjectRepository projectRepository,
+            ProjectMemberRepository projectMemberRepository,
+            UserService userService,
+            ProjectMapper projectMapper,
+            ActivityLogService activityLogService
+    ) {
+        this.projectRepository = projectRepository;
+        this.projectMemberRepository = projectMemberRepository;
+        this.userService = userService;
+        this.projectMapper = projectMapper;
+        this.activityLogService = activityLogService;
+    }
+
+    @Transactional
+    public ProjectResponse createProject(ProjectRequest request) {
+        String key = request.projectKey().trim().toUpperCase();
+        if (projectRepository.existsByProjectKeyIgnoreCase(key)) {
+            throw new DuplicateResourceException("Project with key '" + key + "' already exists");
+        }
+        validateDates(request);
+
+        User owner = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+
+        Project project = new Project();
+        project.setName(request.name().trim());
+        project.setProjectKey(key);
+        project.setDescription(request.description());
+        project.setStatus(request.status() != null ? request.status() : ProjectStatus.PLANNING);
+        project.setOwner(owner);
+        project.setStartDate(request.startDate());
+        project.setTargetEndDate(request.targetEndDate());
+
+        Project saved = projectRepository.save(project);
+
+        ProjectMember ownerMember = new ProjectMember();
+        ownerMember.setProject(saved);
+        ownerMember.setUser(owner);
+        ownerMember.setProjectRole(ProjectRole.OWNER);
+        ownerMember.setJoinedAt(Instant.now());
+        projectMemberRepository.save(ownerMember);
+        saved.getMembers().add(ownerMember);
+
+        activityLogService.record(saved, owner, "PROJECT", saved.getId(), "PROJECT_CREATED",
+            "Created project '" + saved.getName() + "' (" + saved.getProjectKey() + ")", null);
+
+        return projectMapper.toResponse(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<ProjectResponse> getProjects(
+            ProjectStatus status,
+            Long ownerId,
+            String search,
+            Pageable pageable
+    ) {
+        Specification<Project> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (ownerId != null) {
+                predicates.add(cb.equal(root.get("owner").get("id"), ownerId));
+            }
+            if (StringUtils.hasText(search)) {
+                String pattern = "%" + search.trim().toLowerCase() + "%";
+                predicates.add(cb.or(
+                    cb.like(cb.lower(root.get("name")), pattern),
+                    cb.like(cb.lower(root.get("projectKey")), pattern),
+                    cb.like(cb.lower(root.get("description")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        Page<Project> page = projectRepository.findAll(spec, pageable);
+        return PagedResponse.from(page, projectMapper::toResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public ProjectResponse getProjectById(Long id) {
+        return projectMapper.toResponse(findProjectOrThrow(id));
+    }
+
+    @Transactional
+    public ProjectResponse updateProject(Long id, ProjectRequest request) {
+        Project project = findProjectOrThrow(id);
+        verifyProjectManagementAccess(project);
+        validateDates(request);
+
+        String newKey = request.projectKey().trim().toUpperCase();
+        if (!project.getProjectKey().equalsIgnoreCase(newKey)
+                && projectRepository.existsByProjectKeyIgnoreCase(newKey)) {
+            throw new DuplicateResourceException("Project with key '" + newKey + "' already exists");
+        }
+
+        project.setName(request.name().trim());
+        project.setProjectKey(newKey);
+        project.setDescription(request.description());
+        if (request.status() != null) {
+            project.setStatus(request.status());
+        }
+        project.setStartDate(request.startDate());
+        project.setTargetEndDate(request.targetEndDate());
+
+        Project updated = projectRepository.save(project);
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(updated, actor, "PROJECT", updated.getId(), "PROJECT_UPDATED",
+            "Updated project '" + updated.getName() + "'", null);
+
+        return projectMapper.toResponse(updated);
+    }
+
+    @Transactional
+    public void deleteProject(Long id) {
+        Project project = findProjectOrThrow(id);
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isAdmin = SecurityUtils.hasRole("ADMIN");
+        if (!isAdmin && !project.getOwner().getId().equals(currentUserId)) {
+            throw new ForbiddenOperationException("Only the project owner or an ADMIN can delete this project");
+        }
+        projectRepository.delete(project);
+    }
+
+    @Transactional
+    public ProjectMemberResponse addMember(Long projectId, ProjectMemberRequest request) {
+        Project project = findProjectOrThrow(projectId);
+        verifyProjectManagementAccess(project);
+
+        User targetUser = userService.findUserOrThrow(request.userId());
+        if (projectMemberRepository.existsByProjectIdAndUserId(projectId, targetUser.getId())) {
+            throw new DuplicateResourceException("User is already a member of project " + project.getProjectKey());
+        }
+
+        ProjectMember member = new ProjectMember();
+        member.setProject(project);
+        member.setUser(targetUser);
+        member.setProjectRole(request.projectRole());
+        member.setJoinedAt(Instant.now());
+
+        ProjectMember saved = projectMemberRepository.save(member);
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(project, actor, "PROJECT_MEMBER", saved.getId(), "MEMBER_ADDED",
+            "Added " + targetUser.getUsername() + " as " + request.projectRole() + " to project " + project.getProjectKey(),
+            null);
+
+        return projectMapper.toMemberResponse(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<ProjectMemberResponse> getMembers(Long projectId, Pageable pageable) {
+        findProjectOrThrow(projectId);
+        Page<ProjectMember> page = projectMemberRepository.findByProjectId(projectId, pageable);
+        return PagedResponse.from(page, projectMapper::toMemberResponse);
+    }
+
+    @Transactional
+    public ProjectMemberResponse updateMemberRole(Long projectId, Long userId, UpdateMemberRoleRequest request) {
+        Project project = findProjectOrThrow(projectId);
+        verifyProjectManagementAccess(project);
+
+        ProjectMember member = projectMemberRepository.findByProjectIdAndUserId(projectId, userId)
+            .orElseThrow(() -> new ResourceNotFoundException("Project member not found for user id: " + userId));
+
+        if (project.getOwner().getId().equals(userId) && request.projectRole() != ProjectRole.OWNER) {
+            throw new BadRequestException("Project owner role cannot be downgraded");
+        }
+
+        member.setProjectRole(request.projectRole());
+        ProjectMember updated = projectMemberRepository.save(member);
+
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(project, actor, "PROJECT_MEMBER", updated.getId(), "MEMBER_ROLE_UPDATED",
+            "Updated role for user " + updated.getUser().getUsername() + " to " + request.projectRole(), null);
+
+        return projectMapper.toMemberResponse(updated);
+    }
+
+    @Transactional
+    public void removeMember(Long projectId, Long userId) {
+        Project project = findProjectOrThrow(projectId);
+        verifyProjectManagementAccess(project);
+
+        if (project.getOwner().getId().equals(userId)) {
+            throw new BadRequestException("Cannot remove the project owner from the project");
+        }
+
+        ProjectMember member = projectMemberRepository.findByProjectIdAndUserId(projectId, userId)
+            .orElseThrow(() -> new ResourceNotFoundException("Project member not found for user id: " + userId));
+
+        projectMemberRepository.delete(member);
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(project, actor, "PROJECT_MEMBER", member.getId(), "MEMBER_REMOVED",
+            "Removed user " + member.getUser().getUsername() + " from project " + project.getProjectKey(), null);
+    }
+
+    public Project findProjectOrThrow(Long id) {
+        return projectRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Project not found with id: " + id));
+    }
+
+    public void verifyProjectManagementAccess(Project project) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isPrivileged = SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER");
+        boolean isOwner = project.getOwner().getId().equals(currentUserId);
+        if (!isPrivileged && !isOwner) {
+            throw new ForbiddenOperationException("Insufficient permissions to manage project " + project.getProjectKey());
+        }
+    }
+
+    private void validateDates(ProjectRequest request) {
+        if (request.startDate() != null && request.targetEndDate() != null
+                && request.targetEndDate().isBefore(request.startDate())) {
+            throw new BadRequestException("Target end date cannot be before start date");
+        }
+    }
+}

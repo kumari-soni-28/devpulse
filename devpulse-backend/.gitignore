@@ -1,0 +1,15 @@
+target/
+!.mvn/wrapper/maven-wrapper.jar
+.idea/
+*.iml
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.sqlite
+*.mv.db
+*.trace.db
+*.key
+*.pem
+*.p12

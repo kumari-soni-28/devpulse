@@ -1,0 +1,495 @@
+package com.devpulse.service;
+
+import com.devpulse.dto.request.RepositoryRequest;
+import com.devpulse.dto.request.RepositoryUpdateRequest;
+import com.devpulse.dto.response.*;
+import com.devpulse.entity.*;
+import com.devpulse.entity.enums.*;
+import com.devpulse.exception.DuplicateResourceException;
+import com.devpulse.exception.ResourceNotFoundException;
+import com.devpulse.integration.GitHubIntegrationClient;
+import com.devpulse.integration.GitHubSyncSnapshot;
+import com.devpulse.mapper.IssueMapper;
+import com.devpulse.mapper.RepositoryMapper;
+import com.devpulse.repository.*;
+import com.devpulse.security.SecurityUtils;
+import com.devpulse.security.TokenEncryptionService;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.Instant;
+import java.util.*;
+
+@Service
+public class RepositoryService {
+
+    private final RepositoryEntityRepository repositoryEntityRepository;
+    private final CommitRepository commitRepository;
+    private final PullRequestRepository pullRequestRepository;
+    private final IssueRepository issueRepository;
+    private final UserRepository userRepository;
+    private final GitHubConnectionRepository gitHubConnectionRepository;
+    private final TokenEncryptionService tokenEncryptionService;
+    private final ProjectService projectService;
+    private final UserService userService;
+    private final GitHubIntegrationClient gitHubIntegrationClient;
+    private final RepositoryMapper repositoryMapper;
+    private final IssueMapper issueMapper;
+    private final ActivityLogService activityLogService;
+
+    public RepositoryService(
+            RepositoryEntityRepository repositoryEntityRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            UserRepository userRepository,
+            GitHubConnectionRepository gitHubConnectionRepository,
+            TokenEncryptionService tokenEncryptionService,
+            ProjectService projectService,
+            UserService userService,
+            GitHubIntegrationClient gitHubIntegrationClient,
+            RepositoryMapper repositoryMapper,
+            IssueMapper issueMapper,
+            ActivityLogService activityLogService
+    ) {
+        this.repositoryEntityRepository = repositoryEntityRepository;
+        this.commitRepository = commitRepository;
+        this.pullRequestRepository = pullRequestRepository;
+        this.issueRepository = issueRepository;
+        this.userRepository = userRepository;
+        this.gitHubConnectionRepository = gitHubConnectionRepository;
+        this.tokenEncryptionService = tokenEncryptionService;
+        this.projectService = projectService;
+        this.userService = userService;
+        this.gitHubIntegrationClient = gitHubIntegrationClient;
+        this.repositoryMapper = repositoryMapper;
+        this.issueMapper = issueMapper;
+        this.activityLogService = activityLogService;
+    }
+
+    @Transactional
+    public RepositoryResponse addRepository(RepositoryRequest request) {
+        Project project = projectService.findProjectOrThrow(request.projectId());
+        String normalizedUrl = request.repoUrl().trim();
+        String normalizedFullName = request.fullName().trim();
+
+        if (repositoryEntityRepository.existsByRepoUrlIgnoreCase(normalizedUrl)) {
+            throw new DuplicateResourceException("Repository with URL '" + normalizedUrl + "' is already connected");
+        }
+        if (repositoryEntityRepository.existsByProjectIdAndFullNameIgnoreCase(project.getId(), normalizedFullName)) {
+            throw new DuplicateResourceException("Repository '" + normalizedFullName + "' is already linked to this project");
+        }
+
+        Repository repo = new Repository();
+        repo.setProject(project);
+        repo.setName(request.name().trim());
+        repo.setFullName(normalizedFullName);
+        if (normalizedFullName.contains("/")) {
+            repo.setGithubOwner(normalizedFullName.substring(0, normalizedFullName.indexOf('/')));
+        }
+        repo.setProvider(request.provider() != null ? request.provider() : GitProvider.GITHUB);
+        repo.setRepoUrl(normalizedUrl);
+        repo.setDefaultBranch(StringUtils.hasText(request.defaultBranch()) ? request.defaultBranch().trim() : "main");
+        repo.setPrimaryLanguage(StringUtils.hasText(request.primaryLanguage()) ? request.primaryLanguage().trim() : null);
+        repo.setDescription(request.description());
+        repo.setPrivate(Boolean.TRUE.equals(request.isPrivate()));
+        repo.setSyncStatus(SyncStatus.PENDING);
+
+        Repository saved = repositoryEntityRepository.save(repo);
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(project, actor, "REPOSITORY", saved.getId(), "REPOSITORY_CONNECTED",
+            "Connected repository " + saved.getFullName() + " to project " + project.getProjectKey(), null);
+
+        return repositoryMapper.toResponse(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<RepositoryResponse> getRepositories(
+            Long projectId,
+            String language,
+            SyncStatus syncStatus,
+            String search,
+            Pageable pageable
+    ) {
+        Specification<Repository> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (projectId != null) {
+                predicates.add(cb.equal(root.get("project").get("id"), projectId));
+            }
+            if (StringUtils.hasText(language)) {
+                predicates.add(cb.equal(cb.lower(root.get("primaryLanguage")), language.trim().toLowerCase()));
+            }
+            if (syncStatus != null) {
+                predicates.add(cb.equal(root.get("syncStatus"), syncStatus));
+            }
+            if (StringUtils.hasText(search)) {
+                String pattern = "%" + search.trim().toLowerCase() + "%";
+                predicates.add(cb.or(
+                    cb.like(cb.lower(root.get("name")), pattern),
+                    cb.like(cb.lower(root.get("fullName")), pattern),
+                    cb.like(cb.lower(root.get("description")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        Page<Repository> page = repositoryEntityRepository.findAll(spec, pageable);
+        return PagedResponse.from(page, repositoryMapper::toResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public RepositoryResponse getRepositoryById(Long id) {
+        return repositoryMapper.toResponse(findRepositoryOrThrow(id));
+    }
+
+    @Transactional(readOnly = true)
+    public RepositoryDetailsResponse getRepositoryDetails(Long id) {
+        Repository repo = findRepositoryOrThrow(id);
+        List<Commit> commits = commitRepository.findByRepositoryId(id);
+        List<PullRequest> prs = pullRequestRepository.findByRepositoryId(id);
+        long openPrs = prs.stream().filter(pr -> pr.getState() == PullRequestState.OPEN || pr.getState() == PullRequestState.DRAFT).count();
+        long mergedPrs = prs.stream().filter(pr -> pr.getState() == PullRequestState.MERGED).count();
+        long trackedIssues = issueRepository.findByRepositoryId(id, Pageable.unpaged()).getTotalElements();
+
+        return new RepositoryDetailsResponse(
+            repositoryMapper.toResponse(repo),
+            commits.size(),
+            prs.size(),
+            openPrs,
+            mergedPrs,
+            trackedIssues,
+            aggregateContributors(commits, prs)
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public List<ContributorStatsResponse> getRepositoryContributors(Long id) {
+        findRepositoryOrThrow(id);
+        return aggregateContributors(commitRepository.findByRepositoryId(id), pullRequestRepository.findByRepositoryId(id));
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<IssueResponse> getRepositoryIssues(Long id, Pageable pageable) {
+        findRepositoryOrThrow(id);
+        return PagedResponse.from(issueRepository.findByRepositoryId(id, pageable), issueMapper::toResponse);
+    }
+
+    @Transactional
+    public RepositoryResponse updateRepository(Long id, RepositoryUpdateRequest request) {
+        Repository repo = findRepositoryOrThrow(id);
+        repo.setName(request.name().trim());
+        repo.setDefaultBranch(request.defaultBranch().trim());
+        repo.setPrimaryLanguage(StringUtils.hasText(request.primaryLanguage()) ? request.primaryLanguage().trim() : null);
+        repo.setDescription(request.description());
+        if (request.isPrivate() != null) {
+            repo.setPrivate(request.isPrivate());
+        }
+
+        Repository updated = repositoryEntityRepository.save(repo);
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(updated.getProject(), actor, "REPOSITORY", updated.getId(), "REPOSITORY_UPDATED",
+            "Updated repository details for " + updated.getFullName(), null);
+
+        return repositoryMapper.toResponse(updated);
+    }
+
+    @Transactional
+    public void removeRepository(Long id) {
+        Repository repo = findRepositoryOrThrow(id);
+        Project project = repo.getProject();
+        String fullName = repo.getFullName();
+        repositoryEntityRepository.delete(repo);
+
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        activityLogService.record(project, actor, "REPOSITORY", id, "REPOSITORY_REMOVED",
+            "Removed repository " + fullName + " from project " + project.getProjectKey(), null);
+    }
+
+    @Transactional
+    public RepositoryResponse syncRepository(Long id) {
+        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        String userToken = resolveUserGitHubToken(actor.getId());
+        return executeSync(id, actor, userToken);
+    }
+
+    @Transactional
+    public void syncRepositoryScheduled(Long id) {
+        Repository repo = findRepositoryOrThrow(id);
+        User owner = repo.getProject().getOwner();
+        String ownerToken = resolveUserGitHubToken(owner.getId());
+        executeSync(id, owner, ownerToken);
+    }
+
+    private RepositoryResponse executeSync(Long id, User actor, String userToken) {
+        Repository repo = findRepositoryOrThrow(id);
+        repo.setSyncStatus(SyncStatus.SYNCING);
+        repositoryEntityRepository.save(repo);
+
+        try {
+            GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(repo.getFullName(), userToken);
+            if (StringUtils.hasText(snapshot.ownerLogin())) {
+                repo.setGithubOwner(snapshot.ownerLogin());
+            }
+            repo.setDefaultBranch(snapshot.defaultBranch());
+            if (snapshot.primaryLanguage() != null) {
+                repo.setPrimaryLanguage(snapshot.primaryLanguage());
+            }
+            if (snapshot.description() != null) {
+                repo.setDescription(snapshot.description());
+            }
+            repo.setPrivate(snapshot.isPrivate());
+            repo.setStarsCount(snapshot.starsCount());
+            repo.setForksCount(snapshot.forksCount());
+            repo.setOpenIssuesCount(snapshot.openIssuesCount());
+
+            int addedCommits = upsertCommits(repo, snapshot.commits());
+            int syncedPrs = upsertPullRequests(repo, snapshot.pullRequests());
+            int syncedIssues = upsertIssues(repo, snapshot.issues(), actor);
+
+            repo.setSyncStatus(SyncStatus.SYNCED);
+            repo.setLastSyncedAt(Instant.now());
+            Repository synced = repositoryEntityRepository.save(repo);
+
+            activityLogService.record(synced.getProject(), actor, "REPOSITORY", synced.getId(), "REPOSITORY_SYNCED",
+                "Synced repository " + synced.getFullName() + " (" + addedCommits + " new commits, "
+                    + syncedPrs + " PRs, " + syncedIssues + " issues)", null);
+
+            return repositoryMapper.toResponse(synced);
+        } catch (RuntimeException ex) {
+            repo.setSyncStatus(SyncStatus.FAILED);
+            repositoryEntityRepository.save(repo);
+            throw ex;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<CommitResponse> getRepositoryCommits(Long repositoryId, Pageable pageable) {
+        findRepositoryOrThrow(repositoryId);
+        return PagedResponse.from(commitRepository.findByRepositoryId(repositoryId, pageable),
+            repositoryMapper::toCommitResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<PullRequestResponse> getRepositoryPullRequests(Long repositoryId, Pageable pageable) {
+        findRepositoryOrThrow(repositoryId);
+        return PagedResponse.from(pullRequestRepository.findByRepositoryId(repositoryId, pageable),
+            repositoryMapper::toPullRequestResponse);
+    }
+
+    public Repository findRepositoryOrThrow(Long id) {
+        return repositoryEntityRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Repository not found with id: " + id));
+    }
+
+    private String resolveUserGitHubToken(Long userId) {
+        return gitHubConnectionRepository.findByUserId(userId)
+            .map(conn -> tokenEncryptionService.decrypt(conn.getEncryptedAccessToken()))
+            .orElse(null);
+    }
+
+    private int upsertCommits(Repository repo, List<GitHubSyncSnapshot.GitHubCommitData> commits) {
+        int added = 0;
+        for (GitHubSyncSnapshot.GitHubCommitData data : commits) {
+            if (commitRepository.existsByRepositoryIdAndCommitSha(repo.getId(), data.sha())) {
+                continue;
+            }
+            Commit commit = new Commit();
+            commit.setRepository(repo);
+            commit.setCommitSha(data.sha());
+            commit.setMessage(data.message());
+            commit.setAuthorName(data.authorName());
+            commit.setAuthorEmail(data.authorEmail());
+            commit.setBranchName(repo.getDefaultBranch());
+            commit.setCommittedAt(data.committedAt());
+            resolveLinkedUser(data.authorGithubLogin(), data.authorEmail()).ifPresent(commit::setAuthor);
+            commitRepository.save(commit);
+            added++;
+        }
+        return added;
+    }
+
+    private int upsertPullRequests(Repository repo, List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests) {
+        int count = 0;
+        for (GitHubSyncSnapshot.GitHubPullRequestData data : pullRequests) {
+            PullRequest pr = pullRequestRepository.findByRepositoryIdAndPrNumber(repo.getId(), data.number())
+                .orElseGet(PullRequest::new);
+            pr.setRepository(repo);
+            pr.setPrNumber(data.number());
+            pr.setTitle(data.title());
+            pr.setDescription(data.description());
+            pr.setState(data.state());
+            pr.setSourceBranch(data.sourceBranch());
+            pr.setTargetBranch(data.targetBranch());
+            pr.setMergedAt(data.mergedAt());
+            pr.setClosedAt(data.closedAt());
+            if (pr.getAuthor() == null) {
+                resolveLinkedUser(data.authorGithubLogin(), null).ifPresent(pr::setAuthor);
+            }
+            pullRequestRepository.save(pr);
+            count++;
+        }
+        return count;
+    }
+
+    private int upsertIssues(Repository repo, List<GitHubSyncSnapshot.GitHubIssueData> ghIssues, User fallbackReporter) {
+        if (ghIssues == null || ghIssues.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (GitHubSyncSnapshot.GitHubIssueData data : ghIssues) {
+            Optional<Issue> existingOpt = issueRepository.findByRepositoryIdAndExternalIssueNumber(repo.getId(), data.number());
+            Issue issue = existingOpt.orElseGet(() -> {
+                Issue created = new Issue();
+                created.setProject(repo.getProject());
+                created.setRepository(repo);
+                created.setExternalIssueNumber(data.number());
+                created.setIssueKey(generateExternalIssueKey(repo, data.number()));
+                created.setReporter(resolveLinkedUser(data.authorGithubLogin(), null).orElse(fallbackReporter));
+                created.setIssueType(classifyIssueType(data.labels()));
+                created.setPriority(classifyPriority(data.labels()));
+                created.setSeverity(classifySeverity(data.labels()));
+                return created;
+            });
+
+            issue.setTitle(data.title());
+            issue.setDescription(data.description());
+            issue.setExternalUrl(data.htmlUrl());
+            issue.setStatus(data.status());
+            if (data.status() == IssueStatus.CLOSED) {
+                if (issue.getResolvedAt() == null) {
+                    issue.setResolvedAt(data.closedAt() != null ? data.closedAt() : Instant.now());
+                }
+            } else {
+                issue.setResolvedAt(null);
+            }
+            if (issue.getAssignee() == null && StringUtils.hasText(data.assigneeGithubLogin())) {
+                resolveLinkedUser(data.assigneeGithubLogin(), null).ifPresent(issue::setAssignee);
+            }
+            issueRepository.save(issue);
+            count++;
+        }
+        return count;
+    }
+
+    private String generateExternalIssueKey(Repository repo, int number) {
+        String base = repo.getProject().getProjectKey() + "-GH" + repo.getId() + "-" + number;
+        if (!issueRepository.existsByIssueKeyIgnoreCase(base)) {
+            return base;
+        }
+        return repo.getProject().getProjectKey() + "-GH" + repo.getId() + "-" + number + "-" + System.currentTimeMillis() % 1000;
+    }
+
+    private IssueType classifyIssueType(List<String> labels) {
+        if (labels.stream().anyMatch(l -> l.contains("security") || l.contains("vuln"))) {
+            return IssueType.VULNERABILITY;
+        }
+        if (labels.stream().anyMatch(l -> l.contains("perf"))) {
+            return IssueType.PERFORMANCE;
+        }
+        if (labels.stream().anyMatch(l -> l.contains("debt") || l.contains("refactor"))) {
+            return IssueType.TECH_DEBT;
+        }
+        return IssueType.BUG;
+    }
+
+    private Priority classifyPriority(List<String> labels) {
+        if (labels.stream().anyMatch(l -> l.contains("critical") || l.contains("p0") || l.contains("urgent"))) {
+            return Priority.CRITICAL;
+        }
+        if (labels.stream().anyMatch(l -> l.contains("high") || l.contains("p1"))) {
+            return Priority.HIGH;
+        }
+        if (labels.stream().anyMatch(l -> l.contains("low"))) {
+            return Priority.LOW;
+        }
+        return Priority.MEDIUM;
+    }
+
+    private Severity classifySeverity(List<String> labels) {
+        if (labels.stream().anyMatch(l -> l.contains("blocker") || l.contains("critical"))) {
+            return Severity.BLOCKER;
+        }
+        if (labels.stream().anyMatch(l -> l.contains("major") || l.contains("high"))) {
+            return Severity.MAJOR;
+        }
+        return Severity.MODERATE;
+    }
+
+    private Optional<User> resolveLinkedUser(String githubLogin, String email) {
+        if (StringUtils.hasText(githubLogin)) {
+            Optional<User> byGithub = userRepository.findByGithubUsernameIgnoreCase(githubLogin);
+            if (byGithub.isPresent()) {
+                return byGithub;
+            }
+        }
+        if (StringUtils.hasText(email)) {
+            return userRepository.findByEmailIgnoreCase(email);
+        }
+        return Optional.empty();
+    }
+
+    private List<ContributorStatsResponse> aggregateContributors(List<Commit> commits, List<PullRequest> prs) {
+        Map<String, ContributorAccumulator> map = new LinkedHashMap<>();
+        for (Commit c : commits) {
+            String key = c.getAuthor() != null ? "user:" + c.getAuthor().getId()
+                : (StringUtils.hasText(c.getAuthorEmail()) ? "email:" + c.getAuthorEmail().toLowerCase()
+                : "name:" + c.getAuthorName().toLowerCase());
+            ContributorAccumulator acc = map.computeIfAbsent(key, k -> new ContributorAccumulator(
+                c.getAuthor() != null ? c.getAuthor().getFullName() : c.getAuthorName(),
+                c.getAuthorEmail(),
+                c.getAuthor() != null ? c.getAuthor().getId() : null,
+                c.getAuthor() != null ? c.getAuthor().getUsername() : null
+            ));
+            acc.commits++;
+            acc.additions += c.getAdditions();
+            acc.deletions += c.getDeletions();
+        }
+        for (PullRequest pr : prs) {
+            if (pr.getAuthor() == null) {
+                continue;
+            }
+            String key = "user:" + pr.getAuthor().getId();
+            ContributorAccumulator acc = map.computeIfAbsent(key, k -> new ContributorAccumulator(
+                pr.getAuthor().getFullName(),
+                pr.getAuthor().getEmail(),
+                pr.getAuthor().getId(),
+                pr.getAuthor().getUsername()
+            ));
+            acc.prs++;
+            if (pr.getState() == PullRequestState.MERGED) {
+                acc.mergedPrs++;
+            }
+        }
+        return map.values().stream()
+            .sorted((a, b) -> Long.compare(b.commits + b.prs, a.commits + a.prs))
+            .map(a -> new ContributorStatsResponse(
+                a.authorName, a.authorEmail, a.userId, a.username,
+                a.commits, a.prs, a.mergedPrs, a.additions, a.deletions
+            ))
+            .toList();
+    }
+
+    private static class ContributorAccumulator {
+        final String authorName;
+        final String authorEmail;
+        final Long userId;
+        final String username;
+        long commits;
+        long prs;
+        long mergedPrs;
+        long additions;
+        long deletions;
+
+        ContributorAccumulator(String authorName, String authorEmail, Long userId, String username) {
+            this.authorName = authorName;
+            this.authorEmail = authorEmail;
+            this.userId = userId;
+            this.username = username;
+        }
+    }
+}

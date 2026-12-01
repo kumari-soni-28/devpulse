@@ -1,0 +1,26 @@
+# Allowlist only DevPulse project files in the shared workspace directory
+/*
+!.gitignore
+!DEVPULSE_README.md
+!docker-compose.yml
+!render.yaml
+!.env.docker.example
+!devpulse-backend/
+!devpulse-frontend/
+
+# Never track real secrets, keys, local databases, logs, or archives
+.env
+.env.*
+!.env.example
+!.env.docker.example
+*.log
+*.zip
+*.db
+*.sqlite
+*.mv.db
+*.trace.db
+*.key
+*.pem
+*.p12
+.DS_Store
+Thumbs.db

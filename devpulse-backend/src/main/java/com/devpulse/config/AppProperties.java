@@ -1,0 +1,223 @@
+package com.devpulse.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+
+@Component
+@ConfigurationProperties(prefix = "devpulse")
+public class AppProperties {
+
+    private final Security security = new Security();
+    private final GitHub github = new GitHub();
+    private final Health health = new Health();
+
+    public Security getSecurity() {
+        return security;
+    }
+
+    public GitHub getGithub() {
+        return github;
+    }
+
+    public Health getHealth() {
+        return health;
+    }
+
+    public static class Security {
+        private final Jwt jwt = new Jwt();
+        private final Cors cors = new Cors();
+        private final LoginRateLimit loginRateLimit = new LoginRateLimit();
+
+        public Jwt getJwt() {
+            return jwt;
+        }
+
+        public Cors getCors() {
+            return cors;
+        }
+
+        public LoginRateLimit getLoginRateLimit() {
+            return loginRateLimit;
+        }
+    }
+
+    public static class Jwt {
+        private String secret;
+        private long expirationMs = 86400000L;
+
+        public String getSecret() {
+            return secret;
+        }
+
+        public void setSecret(String secret) {
+            this.secret = secret;
+        }
+
+        public long getExpirationMs() {
+            return expirationMs;
+        }
+
+        public void setExpirationMs(long expirationMs) {
+            this.expirationMs = expirationMs;
+        }
+    }
+
+    public static class Cors {
+        private List<String> allowedOrigins = new ArrayList<>(List.of("http://localhost:3000", "http://localhost:5173"));
+
+        public List<String> getAllowedOrigins() {
+            return allowedOrigins;
+        }
+
+        public void setAllowedOrigins(List<String> allowedOrigins) {
+            this.allowedOrigins = allowedOrigins;
+        }
+    }
+
+    public static class LoginRateLimit {
+        private int maxAttempts = 5;
+        private long windowSeconds = 300L;
+
+        public int getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        public void setMaxAttempts(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        public long getWindowSeconds() {
+            return windowSeconds;
+        }
+
+        public void setWindowSeconds(long windowSeconds) {
+            this.windowSeconds = windowSeconds;
+        }
+    }
+
+    public static class GitHub {
+        private String apiBaseUrl = "https://api.github.com";
+        private String oauthBaseUrl = "https://github.com";
+        private String token = "";
+        private String tokenEncryptionKey = "";
+        private String clientId = "";
+        private String clientSecret = "";
+        private String redirectUri = "http://localhost:5173/settings?github_oauth=callback";
+        private boolean autoSyncEnabled = true;
+        private long syncIntervalMs = 900000L;
+        private int maxSyncPages = 3;
+
+        public String getApiBaseUrl() {
+            return apiBaseUrl;
+        }
+
+        public void setApiBaseUrl(String apiBaseUrl) {
+            this.apiBaseUrl = apiBaseUrl;
+        }
+
+        public String getOauthBaseUrl() {
+            return oauthBaseUrl;
+        }
+
+        public void setOauthBaseUrl(String oauthBaseUrl) {
+            this.oauthBaseUrl = oauthBaseUrl;
+        }
+
+        public String getToken() {
+            return token;
+        }
+
+        public void setToken(String token) {
+            this.token = token;
+        }
+
+        public String getTokenEncryptionKey() {
+            return tokenEncryptionKey;
+        }
+
+        public void setTokenEncryptionKey(String tokenEncryptionKey) {
+            this.tokenEncryptionKey = tokenEncryptionKey;
+        }
+
+        public String getClientId() {
+            return clientId;
+        }
+
+        public void setClientId(String clientId) {
+            this.clientId = clientId;
+        }
+
+        public String getClientSecret() {
+            return clientSecret;
+        }
+
+        public void setClientSecret(String clientSecret) {
+            this.clientSecret = clientSecret;
+        }
+
+        public String getRedirectUri() {
+            return redirectUri;
+        }
+
+        public void setRedirectUri(String redirectUri) {
+            this.redirectUri = redirectUri;
+        }
+
+        public boolean isAutoSyncEnabled() {
+            return autoSyncEnabled;
+        }
+
+        public void setAutoSyncEnabled(boolean autoSyncEnabled) {
+            this.autoSyncEnabled = autoSyncEnabled;
+        }
+
+        public long getSyncIntervalMs() {
+            return syncIntervalMs;
+        }
+
+        public void setSyncIntervalMs(long syncIntervalMs) {
+            this.syncIntervalMs = syncIntervalMs;
+        }
+
+        public int getMaxSyncPages() {
+            return maxSyncPages;
+        }
+
+        public void setMaxSyncPages(int maxSyncPages) {
+            this.maxSyncPages = maxSyncPages;
+        }
+    }
+
+    public static class Health {
+        private boolean autoSnapshotEnabled = true;
+        private long snapshotIntervalMs = 3600000L;
+        private int snapshotPeriodHours = 24;
+
+        public boolean isAutoSnapshotEnabled() {
+            return autoSnapshotEnabled;
+        }
+
+        public void setAutoSnapshotEnabled(boolean autoSnapshotEnabled) {
+            this.autoSnapshotEnabled = autoSnapshotEnabled;
+        }
+
+        public long getSnapshotIntervalMs() {
+            return snapshotIntervalMs;
+        }
+
+        public void setSnapshotIntervalMs(long snapshotIntervalMs) {
+            this.snapshotIntervalMs = snapshotIntervalMs;
+        }
+
+        public int getSnapshotPeriodHours() {
+            return snapshotPeriodHours;
+        }
+
+        public void setSnapshotPeriodHours(int snapshotPeriodHours) {
+            this.snapshotPeriodHours = snapshotPeriodHours;
+        }
+    }
+}

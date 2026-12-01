@@ -1,0 +1,101 @@
+import axiosClient from './axiosClient';
+
+export const authApi = {
+  login: (payload) => axiosClient.post('/auth/login', payload).then((r) => r.data),
+  register: (payload) => axiosClient.post('/auth/register', payload).then((r) => r.data),
+};
+
+export const userApi = {
+  getMe: () => axiosClient.get('/users/me').then((r) => r.data),
+  updateMe: (payload) => axiosClient.put('/users/me', payload).then((r) => r.data),
+  changePassword: (payload) => axiosClient.post('/users/me/change-password', payload).then((r) => r.data),
+  list: (params) => axiosClient.get('/users', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/users/${id}`).then((r) => r.data),
+  updateRoles: (id, roles) => axiosClient.patch(`/users/${id}/roles`, { roles }).then((r) => r.data),
+};
+
+export const dashboardApi = {
+  getSummary: (projectId) =>
+    axiosClient.get('/dashboard/summary', { params: projectId ? { projectId } : {} }).then((r) => r.data),
+};
+
+export const analyticsApi = {
+  getDeveloperAnalytics: (params) =>
+    axiosClient.get('/analytics/developers', { params }).then((r) => r.data),
+};
+
+export const projectApi = {
+  list: (params) => axiosClient.get('/projects', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/projects/${id}`).then((r) => r.data),
+  create: (payload) => axiosClient.post('/projects', payload).then((r) => r.data),
+  update: (id, payload) => axiosClient.put(`/projects/${id}`, payload).then((r) => r.data),
+  remove: (id) => axiosClient.delete(`/projects/${id}`).then((r) => r.data),
+  getMembers: (id, params) => axiosClient.get(`/projects/${id}/members`, { params }).then((r) => r.data),
+  addMember: (id, payload) => axiosClient.post(`/projects/${id}/members`, payload).then((r) => r.data),
+  updateMemberRole: (id, userId, projectRole) =>
+    axiosClient.patch(`/projects/${id}/members/${userId}/role`, { projectRole }).then((r) => r.data),
+  removeMember: (id, userId) => axiosClient.delete(`/projects/${id}/members/${userId}`).then((r) => r.data),
+  getHealth: (id) => axiosClient.get(`/projects/${id}/health`).then((r) => r.data),
+  captureHealthSnapshot: (id) => axiosClient.post(`/projects/${id}/health/snapshot`).then((r) => r.data),
+  getHealthHistory: (id) => axiosClient.get(`/projects/${id}/health/history`).then((r) => r.data),
+};
+
+export const repositoryApi = {
+  list: (params) => axiosClient.get('/repositories', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/repositories/${id}`).then((r) => r.data),
+  getDetails: (id) => axiosClient.get(`/repositories/${id}/details`).then((r) => r.data),
+  create: (payload) => axiosClient.post('/repositories', payload).then((r) => r.data),
+  update: (id, payload) => axiosClient.put(`/repositories/${id}`, payload).then((r) => r.data),
+  remove: (id) => axiosClient.delete(`/repositories/${id}`).then((r) => r.data),
+  sync: (id) => axiosClient.post(`/repositories/${id}/sync`).then((r) => r.data),
+  getCommits: (id, params) => axiosClient.get(`/repositories/${id}/commits`, { params }).then((r) => r.data),
+  getPullRequests: (id, params) => axiosClient.get(`/repositories/${id}/pull-requests`, { params }).then((r) => r.data),
+  getIssues: (id, params) => axiosClient.get(`/repositories/${id}/issues`, { params }).then((r) => r.data),
+  getContributors: (id) => axiosClient.get(`/repositories/${id}/contributors`).then((r) => r.data),
+};
+
+export const githubApi = {
+  getAuthorizeUrl: () => axiosClient.get('/github/oauth/authorize').then((r) => r.data),
+  completeCallback: (payload) => axiosClient.post('/github/oauth/callback', payload).then((r) => r.data),
+  getStatus: () => axiosClient.get('/github/oauth/status').then((r) => r.data),
+  disconnect: () => axiosClient.delete('/github/oauth/disconnect').then((r) => r.data),
+  listRemoteRepos: (params) => axiosClient.get('/github/repositories/remote', { params }).then((r) => r.data),
+  importRepo: (payload) => axiosClient.post('/github/repositories/import', payload).then((r) => r.data),
+};
+
+export const issueApi = {
+  list: (params) => axiosClient.get('/issues', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/issues/${id}`).then((r) => r.data),
+  create: (payload) => axiosClient.post('/issues', payload).then((r) => r.data),
+  update: (id, payload) => axiosClient.put(`/issues/${id}`, payload).then((r) => r.data),
+  assign: (id, assigneeId) => axiosClient.patch(`/issues/${id}/assign`, { assigneeId }).then((r) => r.data),
+  updateStatus: (id, status, resolutionNotes) =>
+    axiosClient.patch(`/issues/${id}/status`, { status, resolutionNotes }).then((r) => r.data),
+  updatePriority: (id, priority) => axiosClient.patch(`/issues/${id}/priority`, { priority }).then((r) => r.data),
+  getHistory: (id) => axiosClient.get(`/issues/${id}/history`).then((r) => r.data),
+  remove: (id) => axiosClient.delete(`/issues/${id}`).then((r) => r.data),
+};
+
+export const taskApi = {
+  list: (params) => axiosClient.get('/tasks', { params }).then((r) => r.data),
+  listOverdue: (params) => axiosClient.get('/tasks/overdue', { params }).then((r) => r.data),
+  create: (payload) => axiosClient.post('/tasks', payload).then((r) => r.data),
+  update: (id, payload) => axiosClient.put(`/tasks/${id}`, payload).then((r) => r.data),
+  assign: (id, assigneeId) => axiosClient.patch(`/tasks/${id}/assign`, { assigneeId }).then((r) => r.data),
+  updateStatus: (id, status, loggedHours) =>
+    axiosClient.patch(`/tasks/${id}/status`, { status, loggedHours }).then((r) => r.data),
+  updateDeadline: (id, dueDate) => axiosClient.patch(`/tasks/${id}/deadline`, { dueDate }).then((r) => r.data),
+  remove: (id) => axiosClient.delete(`/tasks/${id}`).then((r) => r.data),
+};
+
+export const reportApi = {
+  list: (params) => axiosClient.get('/reports', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/reports/${id}`).then((r) => r.data),
+  generate: (payload) => axiosClient.post('/reports/generate', payload).then((r) => r.data),
+  exportReport: (id, format = 'csv') =>
+    axiosClient.get(`/reports/${id}/export`, { params: { format }, responseType: 'blob' }).then((r) => r.data),
+};
+
+export const activityApi = {
+  list: (params) => axiosClient.get('/activity-logs', { params }).then((r) => r.data),
+};
