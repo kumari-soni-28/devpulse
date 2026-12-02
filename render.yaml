@@ -31,9 +31,11 @@ services:
       - key: GITHUB_TOKEN_ENCRYPTION_KEY
         generateValue: true
       - key: CORS_ALLOWED_ORIGINS
-        value: https://devpulse-frontend.onrender.com
+        # Set to your deployed Render Static Site URL (e.g. https://devpulse-frontend-xxxx.onrender.com)
+        sync: false
       - key: GITHUB_REDIRECT_URI
-        value: https://devpulse-frontend.onrender.com/settings?github_oauth=callback
+        # Set to https://<your-frontend-host>/settings?github_oauth=callback
+        sync: false
       - key: GITHUB_CLIENT_ID
         sync: false
       - key: GITHUB_CLIENT_SECRET
@@ -51,4 +53,5 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_BASE_URL
-        value: https://devpulse-backend.onrender.com/api/v1
+        # Set to https://<your-backend-host>/api/v1
+        sync: false

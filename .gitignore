@@ -7,6 +7,7 @@
 !.env.docker.example
 !devpulse-backend/
 !devpulse-frontend/
+!docs/
 
 # Never track real secrets, keys, local databases, logs, or archives
 .env
