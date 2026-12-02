@@ -170,7 +170,8 @@ public class GitHubOAuthService {
 
             GitHubConnection saved = connectionRepository.save(connection);
 
-            if (!StringUtils.hasText(user.getGithubUsername())) {
+            if (!StringUtils.hasText(user.getGithubUsername())
+                    && !userRepository.existsByGithubUsernameIgnoreCase(ghUser.login())) {
                 user.setGithubUsername(ghUser.login());
                 userRepository.save(user);
             }

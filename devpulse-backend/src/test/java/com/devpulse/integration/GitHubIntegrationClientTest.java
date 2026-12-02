@@ -1,6 +1,7 @@
 package com.devpulse.integration;
 
 import com.devpulse.config.AppProperties;
+import com.devpulse.config.RestClientConfig;
 import com.devpulse.dto.response.GitHubRemoteRepoPageResponse;
 import com.devpulse.entity.enums.IssueStatus;
 import com.devpulse.entity.enums.PullRequestState;
@@ -12,9 +13,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.net.SocketTimeoutException;
 import java.util.Set;
 
 import static org.hamcrest.Matchers.containsString;
@@ -191,5 +194,33 @@ class GitHubIntegrationClientTest {
         );
         assertTrue(rateEx.getMessage().contains("rate limit exceeded"));
         server.verify();
+    }
+
+    @Test
+    void restClientConfigAndTimeouts_ShouldTranslateTimeoutsSafelyWithoutExposingCredentials() {
+        RestClientConfig restClientConfig = new RestClientConfig(props);
+        assertNotNull(restClientConfig.restClientBuilder());
+
+        ClientHttpRequestFactory timeoutFactory = (uri, httpMethod) -> {
+            throw new SocketTimeoutException("Read timed out while calling " + uri);
+        };
+        GitHubIntegrationClient timeoutClient = new GitHubIntegrationClient(
+            RestClient.builder().requestFactory(timeoutFactory), props
+        );
+
+        ExternalIntegrationException apiTimeout = assertThrows(
+            ExternalIntegrationException.class,
+            () -> timeoutClient.fetchRemoteRepositories("gho_secret_token_value", "spring", 1, 10, Set.of())
+        );
+        assertTrue(apiTimeout.getMessage().contains("timed out"));
+        assertFalse(apiTimeout.getMessage().contains("gho_secret_token_value"));
+
+        ExternalIntegrationException oauthTimeout = assertThrows(
+            ExternalIntegrationException.class,
+            () -> timeoutClient.exchangeCodeForToken("secret-code-123")
+        );
+        assertTrue(oauthTimeout.getMessage().contains("timed out"));
+        assertFalse(oauthTimeout.getMessage().contains("client-secret-456"));
+        assertFalse(oauthTimeout.getMessage().contains("secret-code-123"));
     }
 }

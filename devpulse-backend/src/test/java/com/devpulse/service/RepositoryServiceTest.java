@@ -258,7 +258,73 @@ class RepositoryServiceTest {
 
         assertThrows(com.devpulse.exception.ExternalIntegrationException.class, () -> txRepoService.syncRepository(77L));
         assertEquals(SyncStatus.FAILED, repo.getSyncStatus());
+        assertEquals("GitHub unavailable", repo.getSyncError());
         verify(txManager, times(2)).commit(txStatus);
         verify(txManager, never()).rollback(txStatus);
+    }
+
+    @Test
+    void syncRepository_ShouldRedactSensitiveTokensInSyncErrorAndIsolateCallerToken() {
+        Repository repo = new Repository();
+        repo.setId(88L);
+        repo.setProject(project);
+        repo.setName("private-repo");
+        repo.setFullName("devpulse-org/private-repo");
+        repo.setRepoUrl("https://github.com/devpulse-org/private-repo");
+        repo.setProvider(GitProvider.GITHUB);
+        repo.setDefaultBranch("main");
+
+        when(repositoryEntityRepository.findById(88L)).thenReturn(Optional.of(repo));
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userService.findUserOrThrow(1L)).thenReturn(actor);
+        when(gitHubConnectionRepository.findByUserId(1L)).thenReturn(Optional.empty());
+        when(gitHubIntegrationClient.fetchRepositorySnapshot(eq("devpulse-org/private-repo"), isNull()))
+            .thenThrow(new com.devpulse.exception.ExternalIntegrationException(
+                "GitHub error with Bearer abc.def.ghi and ghp_superSecretToken123"
+            ));
+
+        assertThrows(com.devpulse.exception.ExternalIntegrationException.class, () -> repositoryService.syncRepository(88L));
+        assertEquals(SyncStatus.FAILED, repo.getSyncStatus());
+        assertNotNull(repo.getSyncError());
+        assertFalse(repo.getSyncError().contains("abc.def.ghi"));
+        assertFalse(repo.getSyncError().contains("ghp_superSecretToken123"));
+        verify(gitHubConnectionRepository, times(1)).findByUserId(1L);
+        verify(gitHubConnectionRepository, never()).findByUserId(argThat(id -> !id.equals(1L)));
+    }
+
+    @Test
+    void syncRepositoryScheduled_ShouldIgnoreInactiveOwnerGitHubToken() {
+        User inactiveOwner = new User();
+        inactiveOwner.setId(99L);
+        inactiveOwner.setUsername("former.owner");
+        inactiveOwner.setActive(false);
+        project.setOwner(inactiveOwner);
+
+        Repository repo = new Repository();
+        repo.setId(89L);
+        repo.setProject(project);
+        repo.setName("public-repo");
+        repo.setFullName("devpulse-org/public-repo");
+        repo.setRepoUrl("https://github.com/devpulse-org/public-repo");
+        repo.setProvider(GitProvider.GITHUB);
+        repo.setDefaultBranch("main");
+        repo.setSyncStatus(SyncStatus.FAILED);
+        repo.setSyncError("Previous failure");
+
+        GitHubSyncSnapshot snapshot = new GitHubSyncSnapshot(
+            "devpulse-org", "main", "Java", "Repo", false, 5, 1, 0,
+            List.of(), List.of(), List.of(), null
+        );
+
+        when(repositoryEntityRepository.findById(89L)).thenReturn(Optional.of(repo));
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userService.findUserOrThrow(99L)).thenReturn(inactiveOwner);
+        when(gitHubIntegrationClient.fetchRepositorySnapshot(eq("devpulse-org/public-repo"), isNull())).thenReturn(snapshot);
+
+        repositoryService.syncRepositoryScheduled(89L);
+
+        verify(gitHubConnectionRepository, never()).findByUserId(99L);
+        assertEquals(SyncStatus.SYNCED, repo.getSyncStatus());
+        assertNull(repo.getSyncError());
     }
 }

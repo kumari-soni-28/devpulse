@@ -23,6 +23,7 @@ public record RepositoryResponse(
     int forksCount,
     int openIssuesCount,
     SyncStatus syncStatus,
+    String syncError,
     Instant lastSyncedAt,
     Instant createdAt,
     Instant updatedAt

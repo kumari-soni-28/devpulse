@@ -9,6 +9,23 @@ import { Card, CardHeader } from '../components/common/Card';
 import { SectionLoader } from '../components/common/Spinner';
 import { formatDateTime } from '../utils/formatters';
 
+function formatOAuthCallbackError(errorCode, errorDescription) {
+  if (errorCode === 'access_denied') {
+    return 'GitHub authorization was denied. Your GitHub account was not connected.';
+  }
+  if (errorCode === 'redirect_uri_mismatch') {
+    return 'GitHub OAuth redirect URI mismatch. Verify the GitHub OAuth App callback URL.';
+  }
+  const safeDesc = (errorDescription || '')
+    .replace(/(token|secret|code)=[^&\s]+/gi, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  if (safeDesc && safeDesc.length <= 160 && !/^https?:\/\//i.test(safeDesc)) {
+    return safeDesc;
+  }
+  return `GitHub authorization could not be completed (${errorCode || 'oauth_error'}).`;
+}
+
 export default function SettingsPage() {
   const { refreshProfile } = useAuth();
   const toast = useToast();
@@ -33,15 +50,30 @@ export default function SettingsPage() {
     }
   }, [toast]);
 
-  // Handle GitHub OAuth callback redirect (?code=...&state=...)
+  // Handle GitHub OAuth callback redirect (?code=...&state=... or ?error=...)
   useEffect(() => {
+    const error = searchParams.get('error');
+    const errorDescription = searchParams.get('error_description');
     const code = searchParams.get('code');
     const state = searchParams.get('state');
+    const callbackFlag = searchParams.get('github_oauth');
+
+    if (error) {
+      const guardKey = `error:${error}:${state || 'none'}`;
+      if (handledOAuthStateRef.current !== guardKey) {
+        handledOAuthStateRef.current = guardKey;
+        toast.error(formatOAuthCallbackError(error, errorDescription), 'GitHub Authorization Failed');
+      }
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
     if (code && state) {
-      if (handledOAuthStateRef.current === state) {
+      const guardKey = `code:${state}`;
+      if (handledOAuthStateRef.current === guardKey) {
         return;
       }
-      handledOAuthStateRef.current = state;
+      handledOAuthStateRef.current = guardKey;
       setLoadingGh(false);
       setConnecting(true);
       githubApi
@@ -53,11 +85,19 @@ export default function SettingsPage() {
         })
         .catch((err) => {
           toast.error(getErrorMessage(err, 'GitHub OAuth connection failed'));
+          loadGitHubStatus();
         })
         .finally(() => {
           setSearchParams({}, { replace: true });
           setConnecting(false);
         });
+    } else if (callbackFlag === 'callback') {
+      const guardKey = 'incomplete:callback';
+      if (handledOAuthStateRef.current !== guardKey) {
+        handledOAuthStateRef.current = guardKey;
+        toast.error('GitHub OAuth callback was missing required authorization parameters.', 'GitHub Authorization Failed');
+      }
+      setSearchParams({}, { replace: true });
     } else {
       loadGitHubStatus();
     }

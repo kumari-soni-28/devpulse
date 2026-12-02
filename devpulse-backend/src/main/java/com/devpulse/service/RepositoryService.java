@@ -6,6 +6,7 @@ import com.devpulse.dto.response.*;
 import com.devpulse.entity.*;
 import com.devpulse.entity.enums.*;
 import com.devpulse.exception.DuplicateResourceException;
+import com.devpulse.exception.ExternalIntegrationException;
 import com.devpulse.exception.ResourceNotFoundException;
 import com.devpulse.integration.GitHubIntegrationClient;
 import com.devpulse.integration.GitHubSyncSnapshot;
@@ -268,8 +269,10 @@ public class RepositoryService {
             Repository repo = findRepositoryOrThrow(id);
             projectService.verifyProjectMemberAccess(repo.getProject());
             User actor = userService.findUserOrThrow(currentUserId);
+            // Strictly use only the authenticated caller's own GitHub OAuth token (never another user's private token)
             String userToken = resolveUserGitHubToken(actor.getId());
             repo.setSyncStatus(SyncStatus.SYNCING);
+            repo.setSyncError(null);
             repositoryEntityRepository.save(repo);
             return new SyncPrep(repo.getFullName(), actor.getId(), userToken);
         });
@@ -280,10 +283,12 @@ public class RepositoryService {
         SyncPrep prep = runInRequiresNewTx(() -> {
             Repository repo = findRepositoryOrThrow(id);
             User owner = repo.getProject().getOwner();
-            String ownerToken = resolveUserGitHubToken(owner.getId());
+            // Only use the project owner's OAuth token when their DevPulse account remains active
+            String ownerToken = (owner != null && owner.isActive()) ? resolveUserGitHubToken(owner.getId()) : null;
             repo.setSyncStatus(SyncStatus.SYNCING);
+            repo.setSyncError(null);
             repositoryEntityRepository.save(repo);
-            return new SyncPrep(repo.getFullName(), owner.getId(), ownerToken);
+            return new SyncPrep(repo.getFullName(), owner != null ? owner.getId() : null, ownerToken);
         });
         executeSyncAfterPrep(id, prep);
     }
@@ -293,7 +298,7 @@ public class RepositoryService {
             GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(prep.fullName(), prep.userToken());
             return runInRequiresNewTx(() -> {
                 Repository repo = findRepositoryOrThrow(id);
-                User actor = userService.findUserOrThrow(prep.actorUserId());
+                User actor = prep.actorUserId() != null ? userService.findUserOrThrow(prep.actorUserId()) : null;
                 if (StringUtils.hasText(snapshot.ownerLogin())) {
                     repo.setGithubOwner(snapshot.ownerLogin());
                 }
@@ -314,6 +319,7 @@ public class RepositoryService {
                 int syncedIssues = upsertIssues(repo, snapshot.issues(), actor);
 
                 repo.setSyncStatus(SyncStatus.SYNCED);
+                repo.setSyncError(null);
                 repo.setLastSyncedAt(Instant.now());
                 Repository synced = repositoryEntityRepository.save(repo);
 
@@ -324,9 +330,11 @@ public class RepositoryService {
                 return repositoryMapper.toResponse(synced);
             });
         } catch (RuntimeException ex) {
+            String safeError = sanitizeSyncError(ex);
             runInRequiresNewTx(() -> {
                 Repository repo = findRepositoryOrThrow(id);
                 repo.setSyncStatus(SyncStatus.FAILED);
+                repo.setSyncError(safeError);
                 repositoryEntityRepository.save(repo);
                 return null;
             });
@@ -366,8 +374,32 @@ public class RepositoryService {
 
     private String resolveUserGitHubToken(Long userId) {
         return gitHubConnectionRepository.findByUserId(userId)
-            .map(conn -> tokenEncryptionService.decrypt(conn.getEncryptedAccessToken()))
+            .map(conn -> {
+                try {
+                    return tokenEncryptionService.decrypt(conn.getEncryptedAccessToken());
+                } catch (RuntimeException ex) {
+                    throw new ExternalIntegrationException(
+                        "Stored GitHub OAuth token could not be decrypted. Please reconnect GitHub in Settings."
+                    );
+                }
+            })
             .orElse(null);
+    }
+
+    private String sanitizeSyncError(RuntimeException ex) {
+        String raw = (ex instanceof ExternalIntegrationException || ex instanceof ResourceNotFoundException)
+            ? ex.getMessage()
+            : "Repository synchronization failed (" + ex.getClass().getSimpleName() + ")";
+        if (!StringUtils.hasText(raw)) {
+            return "Repository synchronization failed.";
+        }
+        String sanitized = raw
+            .replaceAll("(gh[pousr]_|github_pat_)[A-Za-z0-9_]+", "[REDACTED]")
+            .replaceAll("(?i)(bearer\\s+)[A-Za-z0-9._-]+", "$1[REDACTED]")
+            .replaceAll("(?i)(client_secret|access_token|refresh_token|password)=[^&\\s]+", "$1=[REDACTED]")
+            .replaceAll("[\\r\\n\\t]+", " ")
+            .trim();
+        return sanitized.length() <= 450 ? sanitized : sanitized.substring(0, 450);
     }
 
     private int upsertCommits(Repository repo, List<GitHubSyncSnapshot.GitHubCommitData> commits) {

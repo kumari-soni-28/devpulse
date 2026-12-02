@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
 import { ToastProvider } from '../context/ToastContext';
@@ -219,5 +219,170 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
       expect(screen.getByText('@alice-gh')).toBeInTheDocument();
       expect(screen.getByText('4992')).toBeInTheDocument();
     });
+  });
+
+  it('handles GitHub OAuth denial error and clears callback query params in SettingsPage', async () => {
+    githubApi.getStatus.mockResolvedValue({
+      connected: false,
+      oauthConfigured: true,
+    });
+
+    function LocationSpy() {
+      const loc = useLocation();
+      return <span data-testid="loc-search">{loc.search}</span>;
+    }
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter
+            initialEntries={[
+              '/settings?github_oauth=callback&error=access_denied&error_description=User+denied+access&state=sensitive-state-xyz',
+            ]}
+          >
+            <Routes>
+              <Route
+                path="/settings"
+                element={
+                  <>
+                    <SettingsPage />
+                    <LocationSpy />
+                  </>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('GitHub authorization was denied. Your GitHub account was not connected.')
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('loc-search').textContent).toBe('');
+    });
+    expect(githubApi.completeCallback).not.toHaveBeenCalled();
+    expect(screen.queryByText(/sensitive-state-xyz/)).not.toBeInTheDocument();
+  });
+
+  it('refreshes local and remote repositories when import sync fails', async () => {
+    const user = userEvent.setup();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
+    repositoryApi.list
+      .mockResolvedValueOnce({ content: [], page: 0, totalPages: 0, totalElements: 0 })
+      .mockResolvedValueOnce({
+        content: [
+          {
+            id: 15,
+            projectId: 1,
+            projectKey: 'DPC',
+            fullName: 'devpulse-org/private-api',
+            starsCount: 0,
+            forksCount: 0,
+            syncStatus: 'FAILED',
+            syncError: 'GitHub API rate limit exceeded.',
+          },
+        ],
+        page: 0,
+        totalPages: 1,
+        totalElements: 1,
+      });
+
+    githubApi.listRemoteRepos
+      .mockResolvedValueOnce({
+        items: [
+          {
+            githubId: 501,
+            name: 'private-api',
+            fullName: 'devpulse-org/private-api',
+            htmlUrl: 'https://github.com/devpulse-org/private-api',
+            alreadyImported: false,
+          },
+        ],
+        hasNextPage: false,
+        rateLimit: null,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            githubId: 501,
+            name: 'private-api',
+            fullName: 'devpulse-org/private-api',
+            htmlUrl: 'https://github.com/devpulse-org/private-api',
+            alreadyImported: true,
+          },
+        ],
+        hasNextPage: false,
+        rateLimit: null,
+      });
+
+    githubApi.importRepo.mockRejectedValue({
+      response: { status: 502, data: { message: 'GitHub API rate limit exceeded.' } },
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /import from github/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /import from github/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /import & sync/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /import & sync/i }));
+
+    await waitFor(() => {
+      expect(githubApi.importRepo).toHaveBeenCalledTimes(1);
+      expect(repositoryApi.list).toHaveBeenCalledTimes(2);
+      expect(githubApi.listRemoteRepos).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: /imported/i })).toBeDisabled();
+      expect(screen.getAllByText('FAILED').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByTitle('GitHub API rate limit exceeded.')).toBeInTheDocument();
+    });
+  });
+
+  it('autofills complete Display Name from owner/repo and preserves manual overrides', async () => {
+    const user = userEvent.setup();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
+    repositoryApi.list.mockResolvedValue({ content: [], page: 0, totalPages: 0, totalElements: 0 });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /connect repository/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /connect repository/i }));
+    const fullNameInput = screen.getByPlaceholderText('spring-projects/spring-petclinic');
+    const displayNameInput = screen.getByPlaceholderText('spring-petclinic');
+
+    await user.type(fullNameInput, 'spring-projects/spring-petclinic');
+    expect(displayNameInput).toHaveValue('spring-petclinic');
+
+    await user.clear(displayNameInput);
+    await user.type(displayNameInput, 'Custom PetClinic');
+    await user.clear(fullNameInput);
+    await user.type(fullNameInput, 'spring-projects/spring-boot');
+
+    expect(displayNameInput).toHaveValue('Custom PetClinic');
   });
 });

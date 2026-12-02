@@ -14,10 +14,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriUtils;
 
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -86,7 +89,7 @@ public class GitHubIntegrationClient {
         } catch (ExternalIntegrationException ex) {
             throw ex;
         } catch (RestClientException ex) {
-            throw new ExternalIntegrationException("Failed to sync repository from GitHub API: " + ex.getMessage(), ex);
+            throw translateTransportException("Failed to sync repository from GitHub API", ex);
         }
     }
 
@@ -112,14 +115,16 @@ public class GitHubIntegrationClient {
 
             if (response == null || !StringUtils.hasText(response.path("access_token").asText(null))) {
                 String errDesc = response != null ? response.path("error_description").asText("OAuth exchange failed") : "Empty response";
-                throw new ExternalIntegrationException("GitHub OAuth token exchange failed: " + errDesc);
+                throw new ExternalIntegrationException("GitHub OAuth token exchange failed: " + truncate(errDesc, 200));
             }
             return new OAuthTokenExchangeResult(
                 response.path("access_token").asText(),
                 response.path("scope").asText("")
             );
+        } catch (ExternalIntegrationException ex) {
+            throw ex;
         } catch (RestClientException ex) {
-            throw new ExternalIntegrationException("Failed to communicate with GitHub OAuth endpoint: " + ex.getMessage(), ex);
+            throw translateTransportException("Failed to communicate with GitHub OAuth endpoint", ex);
         }
     }
 
@@ -392,7 +397,34 @@ public class GitHubIntegrationClient {
                 throw new ExternalIntegrationException("GitHub token is invalid or expired. Please reconnect GitHub OAuth.", ex);
             }
             throw new ExternalIntegrationException("GitHub API returned HTTP " + status.value() + ": " + ex.getStatusText(), ex);
+        } catch (RestClientException ex) {
+            throw translateTransportException("Failed to reach GitHub API", ex);
         }
+    }
+
+    private ExternalIntegrationException translateTransportException(String context, RestClientException ex) {
+        if (isTimeoutException(ex)) {
+            return new ExternalIntegrationException(context + ": request timed out while waiting for GitHub.", ex);
+        }
+        if (ex instanceof ResourceAccessException) {
+            return new ExternalIntegrationException(context + ": unable to connect to GitHub.", ex);
+        }
+        return new ExternalIntegrationException(context + ".", ex);
+    }
+
+    private boolean isTimeoutException(Throwable ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof SocketTimeoutException || cursor instanceof HttpTimeoutException) {
+                return true;
+            }
+            String message = cursor.getMessage();
+            if (message != null && message.toLowerCase().contains("timed out")) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private void captureRateLimit(HttpHeaders headers, String scope) {

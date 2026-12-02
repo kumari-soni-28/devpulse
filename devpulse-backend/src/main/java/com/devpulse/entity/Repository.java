@@ -69,6 +69,9 @@ public class Repository extends BaseEntity {
     @Column(name = "sync_status", nullable = false, length = 30)
     private SyncStatus syncStatus = SyncStatus.PENDING;
 
+    @Column(name = "sync_error", length = 500)
+    private String syncError;
+
     @Column(name = "last_synced_at")
     private Instant lastSyncedAt;
 
@@ -197,6 +200,14 @@ public class Repository extends BaseEntity {
 
     public void setSyncStatus(SyncStatus syncStatus) {
         this.syncStatus = syncStatus;
+    }
+
+    public String getSyncError() {
+        return syncError;
+    }
+
+    public void setSyncError(String syncError) {
+        this.syncError = syncError;
     }
 
     public Instant getLastSyncedAt() {

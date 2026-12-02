@@ -141,6 +141,12 @@ export default function RepositoryDetailsPage() {
         </button>
       </div>
 
+      {repository.syncStatus === 'FAILED' && repository.syncError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          <strong>Last synchronization failed:</strong> {repository.syncError}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Synced Commits" value={details.totalCommits} icon={GitCommit} accent="indigo" />
         <StatCard label="Pull Requests" value={details.totalPullRequests} subtext={`${details.openPullRequests} open · ${details.mergedPullRequests} merged`} icon={GitPullRequest} accent="violet" />

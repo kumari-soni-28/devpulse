@@ -118,6 +118,8 @@ public class AppProperties {
         private boolean autoSyncEnabled = true;
         private long syncIntervalMs = 900000L;
         private int maxSyncPages = 3;
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 15000;
 
         public String getApiBaseUrl() {
             return apiBaseUrl;
@@ -197,6 +199,22 @@ public class AppProperties {
 
         public void setMaxSyncPages(int maxSyncPages) {
             this.maxSyncPages = maxSyncPages;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
         }
     }
 

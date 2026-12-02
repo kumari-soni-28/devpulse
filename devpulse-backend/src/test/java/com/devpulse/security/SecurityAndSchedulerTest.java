@@ -212,6 +212,63 @@ class SecurityAndSchedulerTest {
     }
 
     @Test
+    void gitHubOAuthService_ShouldRejectCrossUserStateAndSkipDuplicateGithubUsername() {
+        User currentUser = new User();
+        currentUser.setId(1L);
+        currentUser.setUsername("dev.one");
+        currentUser.setEmail("dev@devpulse.io");
+        currentUser.setPasswordHash("x");
+        currentUser.setActive(true);
+        currentUser.setRoles(Set.of(new Role(RoleName.DEVELOPER, "Dev")));
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(new CustomUserDetails(currentUser), null, new CustomUserDetails(currentUser).getAuthorities())
+        );
+
+        User otherUser = new User();
+        otherUser.setId(2L);
+        otherUser.setUsername("dev.two");
+
+        AppProperties props = new AppProperties();
+        props.getGithub().setTokenEncryptionKey("test-token-encryption-key-for-oauth-unit-tests");
+        GitHubOAuthService service = new GitHubOAuthService(
+            props, connectionRepository, oauthStateRepository, repositoryEntityRepository,
+            userService, userRepository, repositoryService, gitHubClient,
+            new TokenEncryptionService(props), activityLogService
+        );
+
+        GitHubOAuthState foreignState = new GitHubOAuthState();
+        foreignState.setStateToken("foreign-state");
+        foreignState.setUser(otherUser);
+        foreignState.setUsed(false);
+        foreignState.setExpiresAt(Instant.now().plusSeconds(300));
+        when(oauthStateRepository.findByStateToken("foreign-state")).thenReturn(Optional.of(foreignState));
+
+        assertThrows(BadRequestException.class,
+            () -> service.completeOAuthCallback(new GitHubOAuthCallbackRequest("code-x", "foreign-state")));
+        verify(gitHubClient, never()).exchangeCodeForToken(any());
+
+        GitHubOAuthState validState = new GitHubOAuthState();
+        validState.setStateToken("own-state");
+        validState.setUser(currentUser);
+        validState.setUsed(false);
+        validState.setExpiresAt(Instant.now().plusSeconds(300));
+        when(oauthStateRepository.findByStateToken("own-state")).thenReturn(Optional.of(validState));
+        when(gitHubClient.exchangeCodeForToken("good-code"))
+            .thenReturn(new GitHubIntegrationClient.OAuthTokenExchangeResult("gho_live_secret", "repo read:user"));
+        when(gitHubClient.fetchAuthenticatedUser("gho_live_secret"))
+            .thenReturn(new GitHubIntegrationClient.GitHubUserProfile(555L, "shared-login", "https://avatars.test/555"));
+        when(userService.findUserOrThrow(1L)).thenReturn(currentUser);
+        when(connectionRepository.findByUserId(1L)).thenReturn(Optional.empty());
+        when(connectionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.existsByGithubUsernameIgnoreCase("shared-login")).thenReturn(true);
+
+        var status = service.completeOAuthCallback(new GitHubOAuthCallbackRequest("good-code", "own-state"));
+        assertTrue(status.connected());
+        assertEquals("shared-login", status.githubLogin());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
     void projectHealthScheduler_ShouldSkipDuplicatesAndIsolateErrors() {
         AppProperties props = new AppProperties();
         props.getHealth().setAutoSnapshotEnabled(true);

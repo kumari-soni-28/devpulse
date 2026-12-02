@@ -34,6 +34,7 @@ public class RepositoryMapper {
             repository.getForksCount(),
             repository.getOpenIssuesCount(),
             repository.getSyncStatus(),
+            repository.getSyncError(),
             repository.getLastSyncedAt(),
             repository.getCreatedAt(),
             repository.getUpdatedAt()

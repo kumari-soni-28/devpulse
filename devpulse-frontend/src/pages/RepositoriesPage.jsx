@@ -38,6 +38,7 @@ export default function RepositoriesPage() {
     primaryLanguage: '',
     description: '',
   });
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // GitHub import modal
@@ -110,6 +111,7 @@ export default function RepositoriesPage() {
       });
       toast.success('Repository connected');
       setConnectModal(false);
+      setNameManuallyEdited(false);
       setForm({ projectId: projects[0]?.id ? String(projects[0].id) : '', name: '', fullName: '', repoUrl: '', defaultBranch: 'main', primaryLanguage: '', description: '' });
       loadRepositories();
     } catch (err) {
@@ -126,17 +128,20 @@ export default function RepositoriesPage() {
     }
     setImportingFullName(fullName);
     try {
-      await githubApi.importRepo({
+      const imported = await githubApi.importRepo({
         projectId: Number(importProjectId),
         fullName,
         syncImmediately: true,
       });
-      toast.success(`Imported & synced ${fullName}`);
-      loadRemoteRepos(remotePage, remoteQuery);
-      loadRepositories();
+      if (imported?.syncStatus === 'FAILED') {
+        toast.error(imported.syncError || `Imported ${fullName}, but initial synchronization failed.`);
+      } else {
+        toast.success(`Imported & synced ${fullName}`);
+      }
     } catch (err) {
       toast.error(getErrorMessage(err, `Failed to import ${fullName}`));
     } finally {
+      await Promise.allSettled([loadRemoteRepos(remotePage, remoteQuery), loadRepositories()]);
       setImportingFullName('');
     }
   };
@@ -184,7 +189,10 @@ export default function RepositoriesPage() {
             </button>
             <button
               type="button"
-              onClick={() => setConnectModal(true)}
+              onClick={() => {
+                setNameManuallyEdited(false);
+                setConnectModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
             >
               <Plus className="h-4 w-4" />
@@ -286,6 +294,11 @@ export default function RepositoriesPage() {
                       </td>
                       <td className="px-5 py-3.5">
                         <Badge value={repo.syncStatus} />
+                        {repo.syncStatus === 'FAILED' && repo.syncError && (
+                          <p className="text-[11px] text-rose-600 mt-1 max-w-xs line-clamp-2" title={repo.syncError}>
+                            {repo.syncError}
+                          </p>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-500">{formatRelativeTime(repo.lastSyncedAt)}</td>
                       <td className="px-5 py-3.5 text-right">
@@ -363,13 +376,14 @@ export default function RepositoriesPage() {
                 value={form.fullName}
                 onChange={(e) => {
                   const fn = e.target.value;
-                  const shortName = fn.includes('/') ? fn.split('/')[1] : fn;
-                  setForm({
-                    ...form,
+                  const slashIdx = fn.indexOf('/');
+                  const derivedName = slashIdx >= 0 ? fn.slice(slashIdx + 1) : fn;
+                  setForm((prev) => ({
+                    ...prev,
                     fullName: fn,
-                    name: form.name || shortName,
-                    repoUrl: fn.includes('/') ? `https://github.com/${fn}` : form.repoUrl,
-                  });
+                    name: nameManuallyEdited ? prev.name : derivedName,
+                    repoUrl: slashIdx >= 0 && fn.slice(slashIdx + 1) ? `https://github.com/${fn.trim()}` : prev.repoUrl,
+                  }));
                 }}
                 placeholder="spring-projects/spring-petclinic"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
@@ -381,7 +395,11 @@ export default function RepositoriesPage() {
               <input
                 type="text"
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  setNameManuallyEdited(Boolean(nextName.trim()));
+                  setForm((prev) => ({ ...prev, name: nextName }));
+                }}
                 placeholder="spring-petclinic"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 required
