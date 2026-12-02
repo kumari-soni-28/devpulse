@@ -20,6 +20,7 @@ export default function ProfilePage() {
     bio: '',
   });
   const [saving, setSaving] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
 
   useEffect(() => {
     if (user) {
@@ -30,6 +31,7 @@ export default function ProfilePage() {
         avatarUrl: user.avatarUrl || '',
         bio: user.bio || '',
       });
+      setAvatarError(false);
     }
   }, [user]);
 
@@ -54,11 +56,20 @@ export default function ProfilePage() {
         <p className="text-xs text-slate-500">Manage your public identity and GitHub contributor mapping.</p>
       </div>
 
-      <Card className="p-5 flex items-center justify-between gap-4">
+      <Card className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div className="h-14 w-14 rounded-2xl bg-indigo-600 text-white font-bold text-lg flex items-center justify-center">
-            {(user?.fullName || user?.username || 'U').slice(0, 2).toUpperCase()}
-          </div>
+          {form.avatarUrl && !avatarError ? (
+            <img
+              src={form.avatarUrl}
+              alt={user?.fullName || user?.username || 'Avatar'}
+              onError={() => setAvatarError(true)}
+              className="h-14 w-14 rounded-2xl object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="h-14 w-14 rounded-2xl bg-indigo-600 text-white font-bold text-lg flex items-center justify-center shrink-0">
+              {(user?.fullName || user?.username || 'U').slice(0, 2).toUpperCase()}
+            </div>
+          )}
           <div>
             <h3 className="text-base font-semibold text-slate-900">{user?.fullName}</h3>
             <p className="text-xs text-slate-500">

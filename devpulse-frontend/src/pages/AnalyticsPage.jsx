@@ -268,70 +268,78 @@ export default function AnalyticsPage() {
               title="Developer Contribution Matrix"
               subtitle="Multi-factor evaluation: avoids commit-count-only bias"
             />
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50/70">
-                    <th className="px-4 py-3">Developer</th>
-                    <th className="px-4 py-3">PRs (Merged / Rate)</th>
-                    <th className="px-4 py-3">Issues Resolved</th>
-                    <th className="px-4 py-3">Avg Resolution</th>
-                    <th className="px-4 py-3">Tasks (On-Time %)</th>
-                    <th className="px-4 py-3">Commits</th>
-                    <th className="px-4 py-3">Balanced Score</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {devs.map((d) => (
-                    <tr key={d.userId} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{d.fullName}</p>
-                        <p className="text-xs text-slate-500">
-                          @{d.username} {d.githubUsername ? `· GH:@${d.githubUsername}` : ''}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-xs tabular-nums">
-                        {d.pullRequestsMerged}/{d.pullRequestsOpened} ({d.prMergeRatePercent}%)
-                      </td>
-                      <td className="px-4 py-3 text-xs tabular-nums font-medium text-emerald-700">
-                        {d.issuesResolved} / {d.issuesAssigned} assigned
-                      </td>
-                      <td className="px-4 py-3 text-xs tabular-nums text-slate-600">{d.avgResolutionHours}h</td>
-                      <td className="px-4 py-3 text-xs tabular-nums">
-                        {d.tasksCompleted}/{d.tasksAssigned} ({d.onTimeTaskRatePercent}%)
-                      </td>
-                      <td className="px-4 py-3 text-xs tabular-nums text-slate-600">{d.commitsCount}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <div className="w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-indigo-600 rounded-full"
-                              style={{ width: `${Math.min(100, d.productivityScore)}%` }}
-                            />
-                          </div>
-                          <span className="text-xs font-semibold text-slate-900 tabular-nums">{d.productivityScore}</span>
-                        </div>
-                      </td>
+            {devs.length === 0 ? (
+              <EmptyState title="No developer activity recorded yet" />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50/70">
+                      <th className="px-4 py-3">Developer</th>
+                      <th className="px-4 py-3">PRs (Merged / Rate)</th>
+                      <th className="px-4 py-3">Issues Resolved</th>
+                      <th className="px-4 py-3">Avg Resolution</th>
+                      <th className="px-4 py-3">Tasks (On-Time %)</th>
+                      <th className="px-4 py-3">Commits</th>
+                      <th className="px-4 py-3">Balanced Score</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {devs.map((d) => (
+                      <tr key={d.userId} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{d.fullName}</p>
+                          <p className="text-xs text-slate-500">
+                            @{d.username} {d.githubUsername ? `· GH:@${d.githubUsername}` : ''}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs tabular-nums">
+                          {d.pullRequestsMerged}/{d.pullRequestsOpened} ({d.prMergeRatePercent}%)
+                        </td>
+                        <td className="px-4 py-3 text-xs tabular-nums font-medium text-emerald-700">
+                          {d.issuesResolved} / {d.issuesAssigned} assigned
+                        </td>
+                        <td className="px-4 py-3 text-xs tabular-nums text-slate-600">{d.avgResolutionHours}h</td>
+                        <td className="px-4 py-3 text-xs tabular-nums">
+                          {d.tasksCompleted}/{d.tasksAssigned} ({d.onTimeTaskRatePercent}%)
+                        </td>
+                        <td className="px-4 py-3 text-xs tabular-nums text-slate-600">{d.commitsCount}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <div className="w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-indigo-600 rounded-full"
+                                style={{ width: `${Math.min(100, d.productivityScore)}%` }}
+                              />
+                            </div>
+                            <span className="text-xs font-semibold text-slate-900 tabular-nums">{d.productivityScore}</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
 
           <Card>
             <CardHeader title="Team Activity Stream" subtitle="Recent engineering events across projects" />
-            <div className="divide-y divide-slate-100">
-              {(analytics.teamActivity || []).map((a) => (
-                <div key={a.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs">
-                  <div>
-                    <span className="font-semibold text-slate-800 mr-2">{a.action.replace(/_/g, ' ')}</span>
-                    <span className="text-slate-600">{a.description}</span>
+            {(analytics.teamActivity || []).length === 0 ? (
+              <EmptyState title="No team activity recorded yet" />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {(analytics.teamActivity || []).map((a) => (
+                  <div key={a.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs">
+                    <div>
+                      <span className="font-semibold text-slate-800 mr-2">{a.action.replace(/_/g, ' ')}</span>
+                      <span className="text-slate-600">{a.description}</span>
+                    </div>
+                    <span className="text-slate-400 shrink-0">{formatRelativeTime(a.createdAt)}</span>
                   </div>
-                  <span className="text-slate-400 shrink-0">{formatRelativeTime(a.createdAt)}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </Card>
         </>
       ) : null}

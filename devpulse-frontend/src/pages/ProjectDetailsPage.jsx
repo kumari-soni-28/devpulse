@@ -33,6 +33,10 @@ export default function ProjectDetailsPage() {
   const [repos, setRepos] = useState([]);
   const [issues, setIssues] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [memberTotal, setMemberTotal] = useState(0);
+  const [repoTotal, setRepoTotal] = useState(0);
+  const [issueTotal, setIssueTotal] = useState(0);
+  const [taskTotal, setTaskTotal] = useState(0);
   const [allUsers, setAllUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [capturingSnapshot, setCapturingSnapshot] = useState(false);
@@ -62,6 +66,10 @@ export default function ProjectDetailsPage() {
       setRepos(repoRes.content || []);
       setIssues(issRes.content || []);
       setTasks(taskRes.content || []);
+      setMemberTotal(memRes.totalElements ?? (memRes.content || []).length);
+      setRepoTotal(repoRes.totalElements ?? (repoRes.content || []).length);
+      setIssueTotal(issRes.totalElements ?? (issRes.content || []).length);
+      setTaskTotal(taskRes.totalElements ?? (taskRes.content || []).length);
       setAllUsers(userRes.content || []);
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to load project details'));
@@ -166,9 +174,9 @@ export default function ProjectDetailsPage() {
           icon={HeartPulse}
           accent={health?.healthStatus === 'HEALTHY' ? 'emerald' : health?.healthStatus === 'AT_RISK' ? 'amber' : 'rose'}
         />
-        <StatCard label="Team Members" value={members.length} icon={Users} accent="indigo" />
-        <StatCard label="Connected Repos" value={repos.length} icon={GitBranch} accent="sky" />
-        <StatCard label="Tracked Issues / Tasks" value={`${issues.length} / ${tasks.length}`} accent="violet" />
+        <StatCard label="Team Members" value={memberTotal} icon={Users} accent="indigo" />
+        <StatCard label="Connected Repos" value={repoTotal} icon={GitBranch} accent="sky" />
+        <StatCard label="Tracked Issues / Tasks" value={`${issueTotal} / ${taskTotal}`} accent="violet" />
       </div>
 
       {/* Smart Project Health Score Breakdown & Trend */}

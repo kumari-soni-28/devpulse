@@ -76,10 +76,10 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
     };
     projectApi.getHealth.mockResolvedValue(healthPayload);
     projectApi.captureHealthSnapshot.mockResolvedValue(healthPayload);
-    projectApi.getMembers.mockResolvedValue({ content: [] });
-    repositoryApi.list.mockResolvedValue({ content: [] });
-    issueApi.list.mockResolvedValue({ content: [] });
-    taskApi.list.mockResolvedValue({ content: [] });
+    projectApi.getMembers.mockResolvedValue({ content: [], totalElements: 3 });
+    repositoryApi.list.mockResolvedValue({ content: [], totalElements: 2 });
+    issueApi.list.mockResolvedValue({ content: [], totalElements: 18 });
+    taskApi.list.mockResolvedValue({ content: [], totalElements: 27 });
     userApi.list.mockResolvedValue({ content: [] });
 
     render(
@@ -98,6 +98,7 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
       expect(screen.getByText('Smart Project Health Breakdown')).toBeInTheDocument();
       expect(screen.getByText('86/100')).toBeInTheDocument();
       expect(screen.getByText('Issue Resolution Rate')).toBeInTheDocument();
+      expect(screen.getByText('18 / 27')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /capture snapshot/i }));

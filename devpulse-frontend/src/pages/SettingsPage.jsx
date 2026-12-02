@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Github, KeyRound, ShieldAlert, Unlink } from 'lucide-react';
 import { githubApi, userApi } from '../api/services';
@@ -20,6 +20,7 @@ export default function SettingsPage() {
 
   const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [savingPwd, setSavingPwd] = useState(false);
+  const handledOAuthStateRef = useRef(null);
 
   const loadGitHubStatus = useCallback(async () => {
     setLoadingGh(true);
@@ -37,6 +38,11 @@ export default function SettingsPage() {
     const code = searchParams.get('code');
     const state = searchParams.get('state');
     if (code && state) {
+      if (handledOAuthStateRef.current === state) {
+        return;
+      }
+      handledOAuthStateRef.current = state;
+      setLoadingGh(false);
       setConnecting(true);
       githubApi
         .completeCallback({ code, state })

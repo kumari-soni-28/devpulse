@@ -149,7 +149,7 @@ export default function RepositoryDetailsPage() {
       </div>
 
       {/* Tabs */}
-      <div className="border-b border-slate-200 flex items-center gap-6">
+      <div className="border-b border-slate-200 flex flex-wrap items-center gap-4 sm:gap-6">
         {[
           { key: 'commits', label: `Latest Commits (${commits.totalElements})`, icon: GitCommit },
           { key: 'prs', label: `Pull Requests (${prs.totalElements})`, icon: GitPullRequest },
