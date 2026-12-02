@@ -119,4 +119,42 @@ describe('Authentication & Protected Routes', () => {
     expect(screen.getByText('Password must be at least 8 characters.')).toBeInTheDocument();
     expect(authApi.register).not.toHaveBeenCalled();
   });
+
+  it('clears session and redirects to /login when stored JWT fails startup validation', async () => {
+    localStorage.setItem('devpulse_token', 'expired.jwt.token');
+    localStorage.setItem('devpulse_user', JSON.stringify({ id: 1, username: 'alice.dev', roles: ['DEVELOPER'] }));
+    userApi.getMe.mockRejectedValue({ response: { status: 401 } });
+
+    renderWithProviders('/dashboard');
+
+    await waitFor(() => {
+      expect(screen.getByText('Sign in to DevPulse')).toBeInTheDocument();
+      expect(localStorage.getItem('devpulse_token')).toBeNull();
+      expect(localStorage.getItem('devpulse_user')).toBeNull();
+    });
+  });
+
+  it('clears session via axiosClient 401 interceptor and redirects protected view to /login', async () => {
+    const { default: axiosClient } = await import('../api/axiosClient');
+    const authUser = { id: 1, username: 'alice.dev', roles: ['DEVELOPER'] };
+    localStorage.setItem('devpulse_token', 'valid-then-expired');
+    localStorage.setItem('devpulse_user', JSON.stringify(authUser));
+    userApi.getMe.mockResolvedValue(authUser);
+
+    window.history.pushState({}, '', '/dashboard');
+    renderWithProviders('/dashboard');
+
+    await waitFor(() => {
+      expect(screen.getByText('Private Dashboard')).toBeInTheDocument();
+    });
+
+    const rejectedHandler = axiosClient.interceptors.response.handlers[0].rejected;
+    await expect(rejectedHandler({ response: { status: 401 } })).rejects.toEqual({ response: { status: 401 } });
+
+    await waitFor(() => {
+      expect(localStorage.getItem('devpulse_token')).toBeNull();
+      expect(localStorage.getItem('devpulse_user')).toBeNull();
+      expect(screen.getByText('Sign in to DevPulse')).toBeInTheDocument();
+    });
+  });
 });

@@ -1,10 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { authApi, userApi } from '../api/services';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('devpulse_token'));
+  const skipNextRefreshRef = useRef(false);
   const [user, setUser] = useState(() => {
     try {
       const saved = localStorage.getItem('devpulse_user');
@@ -42,6 +43,11 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (token) {
+      if (skipNextRefreshRef.current) {
+        skipNextRefreshRef.current = false;
+        setInitializing(false);
+        return;
+      }
       refreshProfile();
     } else {
       setInitializing(false);
@@ -55,6 +61,7 @@ export function AuthProvider({ children }) {
   }, [clearSession]);
 
   const persistSession = (authResponse) => {
+    skipNextRefreshRef.current = true;
     localStorage.setItem('devpulse_token', authResponse.accessToken);
     localStorage.setItem('devpulse_user', JSON.stringify(authResponse.user));
     setToken(authResponse.accessToken);
