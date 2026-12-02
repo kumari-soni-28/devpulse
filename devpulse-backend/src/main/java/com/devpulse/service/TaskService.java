@@ -56,6 +56,7 @@ public class TaskService {
     @Transactional
     public TaskResponse createTask(TaskCreateRequest request) {
         Project project = projectService.findProjectOrThrow(request.projectId());
+        projectService.verifyProjectMemberAccess(project);
         Issue linkedIssue = resolveProjectIssue(project, request.issueId());
         User creator = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         User assignee = request.assigneeId() != null ? userService.findUserOrThrow(request.assigneeId()) : null;
@@ -90,10 +91,22 @@ public class TaskService {
             String search,
             Pageable pageable
     ) {
+        List<Long> accessibleProjectIds = null;
+        if (projectId != null) {
+            projectService.verifyProjectMemberAccess(projectService.findProjectOrThrow(projectId));
+        } else {
+            accessibleProjectIds = projectService.getAccessibleProjectIdsForCurrentUser();
+            if (accessibleProjectIds != null && accessibleProjectIds.isEmpty()) {
+                return PagedResponse.from(Page.empty(pageable), taskMapper::toResponse);
+            }
+        }
+        final List<Long> scopedIds = accessibleProjectIds;
         Specification<Task> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (projectId != null) {
                 predicates.add(cb.equal(root.get("project").get("id"), projectId));
+            } else if (scopedIds != null) {
+                predicates.add(root.get("project").get("id").in(scopedIds));
             }
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
@@ -124,18 +137,31 @@ public class TaskService {
 
     @Transactional(readOnly = true)
     public PagedResponse<TaskResponse> getOverdueTasks(Pageable pageable) {
-        Page<Task> page = taskRepository.findByDueDateBeforeAndStatusNot(LocalDate.now(), TaskStatus.DONE, pageable);
+        List<Long> accessibleIds = projectService.getAccessibleProjectIdsForCurrentUser();
+        Page<Task> page;
+        if (accessibleIds == null) {
+            page = taskRepository.findByDueDateBeforeAndStatusNot(LocalDate.now(), TaskStatus.DONE, pageable);
+        } else if (accessibleIds.isEmpty()) {
+            page = Page.empty(pageable);
+        } else {
+            page = taskRepository.findByProjectIdInAndDueDateBeforeAndStatusNot(
+                accessibleIds, LocalDate.now(), TaskStatus.DONE, pageable
+            );
+        }
         return PagedResponse.from(page, taskMapper::toResponse);
     }
 
     @Transactional(readOnly = true)
     public TaskResponse getTaskById(Long id) {
-        return taskMapper.toResponse(findTaskOrThrow(id));
+        Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
+        return taskMapper.toResponse(task);
     }
 
     @Transactional
     public TaskResponse updateTask(Long id, TaskUpdateRequest request) {
         Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         task.setIssue(resolveProjectIssue(task.getProject(), request.issueId()));
@@ -160,6 +186,7 @@ public class TaskService {
     @Transactional
     public TaskResponse assignTask(Long id, TaskAssignRequest request) {
         Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
         User assignee = userService.findUserOrThrow(request.assigneeId());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
@@ -174,6 +201,7 @@ public class TaskService {
     @Transactional
     public TaskResponse updateTaskStatus(Long id, TaskStatusUpdateRequest request) {
         Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         TaskStatus previous = task.getStatus();
 
@@ -192,6 +220,7 @@ public class TaskService {
     @Transactional
     public TaskResponse updateTaskDeadline(Long id, TaskDeadlineUpdateRequest request) {
         Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         task.setDueDate(request.dueDate());
@@ -206,6 +235,7 @@ public class TaskService {
     @Transactional
     public void deleteTask(Long id) {
         Task task = findTaskOrThrow(id);
+        projectService.verifyProjectMemberAccess(task.getProject());
         Project project = task.getProject();
         String title = task.getTitle();
         taskRepository.delete(task);

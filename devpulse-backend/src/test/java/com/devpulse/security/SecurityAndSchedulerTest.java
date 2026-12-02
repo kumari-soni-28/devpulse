@@ -2,13 +2,16 @@ package com.devpulse.security;
 
 import com.devpulse.config.AppProperties;
 import com.devpulse.config.ProductionSecurityValidator;
+import com.devpulse.controller.AuthController;
 import com.devpulse.dto.request.GitHubOAuthCallbackRequest;
+import com.devpulse.dto.request.LoginRequest;
 import com.devpulse.entity.GitHubOAuthState;
 import com.devpulse.entity.Project;
 import com.devpulse.entity.Role;
 import com.devpulse.entity.User;
 import com.devpulse.entity.enums.RoleName;
 import com.devpulse.exception.BadRequestException;
+import com.devpulse.exception.ExternalIntegrationException;
 import com.devpulse.integration.GitHubIntegrationClient;
 import com.devpulse.repository.*;
 import com.devpulse.service.*;
@@ -18,8 +21,12 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.Instant;
 import java.util.List;
@@ -84,15 +91,81 @@ class SecurityAndSchedulerTest {
     void productionSecurityValidator_ShouldBlockWeakSecretsInProd() {
         AppProperties props = new AppProperties();
         props.getSecurity().getJwt().setSecret("short-insecure");
+        props.getGithub().setTokenEncryptionKey("cHJvZHVjdGlvbi10b2tlbi1lbmNyeXB0aW9uLWtleS0zMi1ieXRlcy1taW5pbXVt");
         MockEnvironment env = new MockEnvironment().withProperty("spring.datasource.password", "strong-db-pass");
         ProductionSecurityValidator validator = new ProductionSecurityValidator(props, env);
 
         assertThrows(IllegalStateException.class, validator::validateProductionConfiguration);
 
         props.getSecurity().getJwt().setSecret("cHJvZHVjdGlvbi1qd3Qtc2VjcmV0LWtleS1tdXN0LWJlLWF0LWxlYXN0LTMyLWJ5dGVz");
-        MockEnvironment weakDbEnv = new MockEnvironment().withProperty("spring.datasource.password", "postgres");
+        props.getGithub().setTokenEncryptionKey("change_me_insecure_key");
+        assertThrows(IllegalStateException.class, validator::validateProductionConfiguration);
+
+        props.getGithub().setTokenEncryptionKey("cHJvZHVjdGlvbi10b2tlbi1lbmNyeXB0aW9uLWtleS0zMi1ieXRlcy1taW5pbXVt");
+        MockEnvironment weakDbEnv = new MockEnvironment().withProperty("spring.datasource.password", "change_me_strong_db_password");
         assertThrows(IllegalStateException.class,
             () -> new ProductionSecurityValidator(props, weakDbEnv).validateProductionConfiguration());
+
+        assertDoesNotThrow(validator::validateProductionConfiguration);
+    }
+
+    @Test
+    void authController_ShouldIgnoreSpoofedXForwardedForWhenUntrusted() {
+        AuthService mockAuthService = mock(AuthService.class);
+        AppProperties props = new AppProperties();
+        props.getSecurity().getLoginRateLimit().setTrustProxyHeaders(false);
+        AuthController controller = new AuthController(mockAuthService, props);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("198.51.100.24");
+        request.addHeader("X-Forwarded-For", "203.0.113.99");
+
+        controller.login(new LoginRequest("dev.one", "Password123!"), request);
+        verify(mockAuthService).login(any(LoginRequest.class), eq("198.51.100.24"));
+
+        props.getSecurity().getLoginRateLimit().setTrustProxyHeaders(true);
+        controller.login(new LoginRequest("dev.one", "Password123!"), request);
+        verify(mockAuthService).login(any(LoginRequest.class), eq("203.0.113.99"));
+    }
+
+    @Test
+    void gitHubOAuthService_ShouldCommitUsedStateBeforeExternalExchange() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("dev.one");
+        user.setEmail("dev@devpulse.io");
+        user.setPasswordHash("x");
+        user.setActive(true);
+        user.setRoles(Set.of(new Role(RoleName.DEVELOPER, "Dev")));
+        CustomUserDetails principal = new CustomUserDetails(user);
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
+        );
+
+        PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+        TransactionStatus txStatus = new SimpleTransactionStatus();
+        when(txManager.getTransaction(any())).thenReturn(txStatus);
+
+        AppProperties props = new AppProperties();
+        props.getGithub().setTokenEncryptionKey("test-token-encryption-key-for-oauth-unit-tests");
+        GitHubOAuthService service = new GitHubOAuthService(
+            props, connectionRepository, oauthStateRepository, repositoryEntityRepository,
+            userService, userRepository, repositoryService, gitHubClient,
+            new TokenEncryptionService(props), activityLogService, txManager
+        );
+
+        GitHubOAuthState validState = new GitHubOAuthState();
+        validState.setStateToken("one-time-state");
+        validState.setUser(user);
+        validState.setUsed(false);
+        validState.setExpiresAt(Instant.now().plusSeconds(300));
+        when(oauthStateRepository.findByStateToken("one-time-state")).thenReturn(Optional.of(validState));
+        when(gitHubClient.exchangeCodeForToken("bad-code")).thenThrow(new ExternalIntegrationException("Bad verification code"));
+
+        assertThrows(ExternalIntegrationException.class,
+            () -> service.completeOAuthCallback(new GitHubOAuthCallbackRequest("bad-code", "one-time-state")));
+        assertTrue(validState.isUsed());
+        verify(txManager, times(1)).commit(txStatus);
     }
 
     @Test

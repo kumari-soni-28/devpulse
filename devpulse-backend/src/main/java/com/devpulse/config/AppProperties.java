@@ -80,6 +80,7 @@ public class AppProperties {
     public static class LoginRateLimit {
         private int maxAttempts = 5;
         private long windowSeconds = 300L;
+        private boolean trustProxyHeaders = false;
 
         public int getMaxAttempts() {
             return maxAttempts;
@@ -95,6 +96,14 @@ public class AppProperties {
 
         public void setWindowSeconds(long windowSeconds) {
             this.windowSeconds = windowSeconds;
+        }
+
+        public boolean isTrustProxyHeaders() {
+            return trustProxyHeaders;
+        }
+
+        public void setTrustProxyHeaders(boolean trustProxyHeaders) {
+            this.trustProxyHeaders = trustProxyHeaders;
         }
     }
 

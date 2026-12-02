@@ -142,11 +142,28 @@ class ReportServiceTest {
         persisted.setTotalCommits(15);
         persisted.setGeneratedAt(Instant.now());
 
+        Issue inPeriodIssue = new Issue();
+        inPeriodIssue.setIssueKey("DP-101");
+        inPeriodIssue.setTitle("In period bug");
+        inPeriodIssue.setStatus(IssueStatus.OPEN);
+        inPeriodIssue.setPriority(Priority.HIGH);
+        inPeriodIssue.setCreatedAt(Instant.now());
+
+        Issue outOfPeriodIssue = new Issue();
+        outOfPeriodIssue.setIssueKey("DP-99");
+        outOfPeriodIssue.setTitle("Old archived bug");
+        outOfPeriodIssue.setStatus(IssueStatus.OPEN);
+        outOfPeriodIssue.setPriority(Priority.LOW);
+        outOfPeriodIssue.setCreatedAt(Instant.now().minusSeconds(60L * 60 * 24 * 60));
+
+        when(issueRepository.findByProjectId(10L)).thenReturn(List.of(inPeriodIssue, outOfPeriodIssue));
         when(reportRepository.findById(44L)).thenReturn(Optional.of(persisted));
 
         String csv = reportService.exportReportAsCsv(44L);
         assertTrue(csv.contains("Section,Item,Metric1"));
         assertTrue(csv.contains("'=CMD|Weekly"));
         assertTrue(csv.contains("Commits=15"));
+        assertTrue(csv.contains("DP-101"));
+        assertFalse(csv.contains("DP-99"));
     }
 }

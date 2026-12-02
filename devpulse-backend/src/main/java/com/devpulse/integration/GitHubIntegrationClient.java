@@ -19,20 +19,24 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class GitHubIntegrationClient {
 
+    private static final String ANONYMOUS_SCOPE = "anon";
+
     private final RestClient apiRestClient;
     private final RestClient oauthRestClient;
     private final AppProperties appProperties;
-    private final AtomicReference<GitHubSyncSnapshot.GitHubRateLimitInfo> lastRateLimit = new AtomicReference<>();
+    private final Map<String, GitHubSyncSnapshot.GitHubRateLimitInfo> rateLimitsByScope = new ConcurrentHashMap<>();
 
     public GitHubIntegrationClient(RestClient.Builder restClientBuilder, AppProperties appProperties) {
         this.appProperties = appProperties;
@@ -77,7 +81,7 @@ public class GitHubIntegrationClient {
                 commits,
                 pullRequests,
                 issues,
-                lastRateLimit.get()
+                getLastRateLimit(userAccessToken)
             );
         } catch (ExternalIntegrationException ex) {
             throw ex;
@@ -184,7 +188,7 @@ public class GitHubIntegrationClient {
             }
         }
 
-        GitHubSyncSnapshot.GitHubRateLimitInfo rl = lastRateLimit.get();
+        GitHubSyncSnapshot.GitHubRateLimitInfo rl = getLastRateLimit(userAccessToken);
         return new GitHubRemoteRepoPageResponse(
             items,
             safePage,
@@ -197,7 +201,12 @@ public class GitHubIntegrationClient {
     }
 
     public GitHubSyncSnapshot.GitHubRateLimitInfo getLastRateLimit() {
-        return lastRateLimit.get();
+        return getLastRateLimit(null);
+    }
+
+    public GitHubSyncSnapshot.GitHubRateLimitInfo getLastRateLimit(String userAccessToken) {
+        String effectiveToken = resolveToken(userAccessToken);
+        return rateLimitsByScope.get(scopeKey(effectiveToken));
     }
 
     private List<GitHubSyncSnapshot.GitHubCommitData> fetchCommitsPaginated(String fullName, String token, int maxPages) {
@@ -356,21 +365,22 @@ public class GitHubIntegrationClient {
     }
 
     private ResponseEntity<JsonNode> getJsonEntity(String uri, String token) {
+        String scope = scopeKey(token);
         try {
             RestClient.RequestHeadersSpec<?> request = apiRestClient.get().uri(uri);
             if (StringUtils.hasText(token)) {
                 request = request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
             }
             ResponseEntity<JsonNode> response = request.retrieve().toEntity(JsonNode.class);
-            captureRateLimit(response.getHeaders());
+            captureRateLimit(response.getHeaders(), scope);
             return response;
         } catch (HttpClientErrorException ex) {
-            captureRateLimit(ex.getResponseHeaders());
+            captureRateLimit(ex.getResponseHeaders(), scope);
             HttpStatusCode status = ex.getStatusCode();
             if (status.value() == 403 || status.value() == 429) {
                 String remaining = ex.getResponseHeaders() != null ? ex.getResponseHeaders().getFirst("X-RateLimit-Remaining") : null;
                 if ("0".equals(remaining) || status.value() == 429) {
-                    GitHubSyncSnapshot.GitHubRateLimitInfo rl = lastRateLimit.get();
+                    GitHubSyncSnapshot.GitHubRateLimitInfo rl = rateLimitsByScope.get(scope);
                     String resetInfo = rl != null && rl.resetAt() != null ? " Resets at " + rl.resetAt() : "";
                     throw new ExternalIntegrationException("GitHub API rate limit exceeded." + resetInfo, ex);
                 }
@@ -385,7 +395,7 @@ public class GitHubIntegrationClient {
         }
     }
 
-    private void captureRateLimit(HttpHeaders headers) {
+    private void captureRateLimit(HttpHeaders headers, String scope) {
         if (headers == null) {
             return;
         }
@@ -397,10 +407,23 @@ public class GitHubIntegrationClient {
                 int limit = Integer.parseInt(limitStr);
                 int remaining = Integer.parseInt(remainingStr);
                 Instant resetAt = resetStr != null ? Instant.ofEpochSecond(Long.parseLong(resetStr)) : null;
-                lastRateLimit.set(new GitHubSyncSnapshot.GitHubRateLimitInfo(limit, remaining, resetAt));
+                rateLimitsByScope.put(scope, new GitHubSyncSnapshot.GitHubRateLimitInfo(limit, remaining, resetAt));
             } catch (NumberFormatException ignored) {
                 // Ignore malformed rate-limit header
             }
+        }
+    }
+
+    private String scopeKey(String token) {
+        if (!StringUtils.hasText(token)) {
+            return ANONYMOUS_SCOPE;
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(token.getBytes(StandardCharsets.UTF_8));
+            return "token:" + HexFormat.of().formatHex(hash);
+        } catch (Exception ex) {
+            return "token:" + Integer.toHexString(token.hashCode());
         }
     }
 

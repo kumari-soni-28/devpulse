@@ -4,17 +4,27 @@ import com.devpulse.entity.Task;
 import com.devpulse.entity.enums.TaskStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.lang.Nullable;
 
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
 public interface TaskRepository extends JpaRepository<Task, Long>, JpaSpecificationExecutor<Task> {
+    @Override
+    @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee"})
+    Page<Task> findAll(@Nullable Specification<Task> spec, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee"})
     Page<Task> findByDueDateBeforeAndStatusNot(LocalDate date, TaskStatus status, Pageable pageable);
+    @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee"})
+    Page<Task> findByProjectIdInAndDueDateBeforeAndStatusNot(List<Long> projectIds, LocalDate date, TaskStatus status, Pageable pageable);
     long countByProjectIdAndStatusAndCompletedAtBetween(Long projectId, TaskStatus status, Instant start, Instant end);
     long countByProjectIdAndDueDateBeforeAndStatusNot(Long projectId, LocalDate date, TaskStatus status);
     List<Task> findByProjectId(Long projectId);

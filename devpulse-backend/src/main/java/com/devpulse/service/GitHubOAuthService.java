@@ -18,15 +18,20 @@ import com.devpulse.repository.RepositoryEntityRepository;
 import com.devpulse.repository.UserRepository;
 import com.devpulse.security.SecurityUtils;
 import com.devpulse.security.TokenEncryptionService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.function.Supplier;
 
 @Service
 public class GitHubOAuthService {
@@ -41,6 +46,7 @@ public class GitHubOAuthService {
     private final GitHubIntegrationClient gitHubClient;
     private final TokenEncryptionService tokenEncryptionService;
     private final ActivityLogService activityLogService;
+    private final TransactionTemplate requiresNewTx;
 
     public GitHubOAuthService(
             AppProperties appProperties,
@@ -54,6 +60,24 @@ public class GitHubOAuthService {
             TokenEncryptionService tokenEncryptionService,
             ActivityLogService activityLogService
     ) {
+        this(appProperties, connectionRepository, oauthStateRepository, repositoryEntityRepository,
+            userService, userRepository, repositoryService, gitHubClient, tokenEncryptionService, activityLogService, null);
+    }
+
+    @Autowired
+    public GitHubOAuthService(
+            AppProperties appProperties,
+            GitHubConnectionRepository connectionRepository,
+            GitHubOAuthStateRepository oauthStateRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            UserService userService,
+            UserRepository userRepository,
+            RepositoryService repositoryService,
+            GitHubIntegrationClient gitHubClient,
+            TokenEncryptionService tokenEncryptionService,
+            ActivityLogService activityLogService,
+            PlatformTransactionManager transactionManager
+    ) {
         this.appProperties = appProperties;
         this.connectionRepository = connectionRepository;
         this.oauthStateRepository = oauthStateRepository;
@@ -64,6 +88,13 @@ public class GitHubOAuthService {
         this.gitHubClient = gitHubClient;
         this.tokenEncryptionService = tokenEncryptionService;
         this.activityLogService = activityLogService;
+        if (transactionManager != null) {
+            TransactionTemplate template = new TransactionTemplate(transactionManager);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTx = template;
+        } else {
+            this.requiresNewTx = null;
+        }
     }
 
     @Transactional
@@ -98,60 +129,69 @@ public class GitHubOAuthService {
         return new GitHubAuthorizeResponse(authorizeUrl, stateToken, true);
     }
 
-    @Transactional
     public GitHubConnectionStatusResponse completeOAuthCallback(GitHubOAuthCallbackRequest request) {
         Long currentUserId = SecurityUtils.getCurrentUserId();
-        GitHubOAuthState stateRecord = oauthStateRepository.findByStateToken(request.state())
-            .orElseThrow(() -> new BadRequestException("Invalid or unknown GitHub OAuth state parameter"));
 
-        if (stateRecord.isUsed()) {
-            throw new BadRequestException("GitHub OAuth state parameter has already been used");
-        }
-        if (stateRecord.getExpiresAt().isBefore(Instant.now())) {
-            throw new BadRequestException("GitHub OAuth state parameter has expired");
-        }
-        if (!stateRecord.getUser().getId().equals(currentUserId)) {
-            throw new BadRequestException("GitHub OAuth state parameter does not match current user");
-        }
+        // Commit single-use state consumption before calling GitHub so failed exchanges cannot replay state
+        runInRequiresNewTx(() -> {
+            GitHubOAuthState stateRecord = oauthStateRepository.findByStateToken(request.state())
+                .orElseThrow(() -> new BadRequestException("Invalid or unknown GitHub OAuth state parameter"));
 
-        stateRecord.setUsed(true);
-        oauthStateRepository.save(stateRecord);
+            if (stateRecord.isUsed()) {
+                throw new BadRequestException("GitHub OAuth state parameter has already been used");
+            }
+            if (stateRecord.getExpiresAt().isBefore(Instant.now())) {
+                throw new BadRequestException("GitHub OAuth state parameter has expired");
+            }
+            if (!stateRecord.getUser().getId().equals(currentUserId)) {
+                throw new BadRequestException("GitHub OAuth state parameter does not match current user");
+            }
+
+            stateRecord.setUsed(true);
+            oauthStateRepository.save(stateRecord);
+            return null;
+        });
 
         GitHubIntegrationClient.OAuthTokenExchangeResult tokenResult = gitHubClient.exchangeCodeForToken(request.code());
         GitHubIntegrationClient.GitHubUserProfile ghUser = gitHubClient.fetchAuthenticatedUser(tokenResult.accessToken());
 
-        User user = userService.findUserOrThrow(currentUserId);
-        GitHubConnection connection = connectionRepository.findByUserId(currentUserId)
-            .orElseGet(GitHubConnection::new);
+        return runInRequiresNewTx(() -> {
+            User user = userService.findUserOrThrow(currentUserId);
+            GitHubConnection connection = connectionRepository.findByUserId(currentUserId)
+                .orElseGet(GitHubConnection::new);
 
-        connection.setUser(user);
-        connection.setGithubUserId(ghUser.id());
-        connection.setGithubLogin(ghUser.login());
-        connection.setAvatarUrl(ghUser.avatarUrl());
-        connection.setEncryptedAccessToken(tokenEncryptionService.encrypt(tokenResult.accessToken()));
-        connection.setTokenScope(tokenResult.scope());
-        connection.setConnectedAt(Instant.now());
+            connection.setUser(user);
+            connection.setGithubUserId(ghUser.id());
+            connection.setGithubLogin(ghUser.login());
+            connection.setAvatarUrl(ghUser.avatarUrl());
+            connection.setEncryptedAccessToken(tokenEncryptionService.encrypt(tokenResult.accessToken()));
+            connection.setTokenScope(tokenResult.scope());
+            connection.setConnectedAt(Instant.now());
 
-        GitHubConnection saved = connectionRepository.save(connection);
+            GitHubConnection saved = connectionRepository.save(connection);
 
-        if (!StringUtils.hasText(user.getGithubUsername())) {
-            user.setGithubUsername(ghUser.login());
-            userRepository.save(user);
-        }
+            if (!StringUtils.hasText(user.getGithubUsername())) {
+                user.setGithubUsername(ghUser.login());
+                userRepository.save(user);
+            }
 
-        activityLogService.record(null, user, "GITHUB_OAUTH", saved.getId(), "GITHUB_CONNECTED",
-            "Connected GitHub OAuth account @" + saved.getGithubLogin(), null);
+            activityLogService.record(null, user, "GITHUB_OAUTH", saved.getId(), "GITHUB_CONNECTED",
+                "Connected GitHub OAuth account @" + saved.getGithubLogin(), null);
 
-        return toStatusResponse(saved);
+            return toStatusResponse(saved, tokenResult.accessToken());
+        });
     }
 
     @Transactional(readOnly = true)
     public GitHubConnectionStatusResponse getConnectionStatus() {
         Long userId = SecurityUtils.getCurrentUserId();
         return connectionRepository.findByUserId(userId)
-            .map(this::toStatusResponse)
+            .map(conn -> {
+                String decryptedToken = tokenEncryptionService.decrypt(conn.getEncryptedAccessToken());
+                return toStatusResponse(conn, decryptedToken);
+            })
             .orElseGet(() -> new GitHubConnectionStatusResponse(
-                false, null, null, null, null, isOAuthConfigured(), toRateLimitDto(gitHubClient.getLastRateLimit())
+                false, null, null, null, null, isOAuthConfigured(), toRateLimitDto(gitHubClient.getLastRateLimit(null))
             ));
     }
 
@@ -168,14 +208,11 @@ public class GitHubOAuthService {
             .map(c -> tokenEncryptionService.decrypt(c.getEncryptedAccessToken()))
             .orElse(null);
 
-        Set<String> importedFullNames = repositoryEntityRepository.findAll().stream()
-            .map(r -> r.getFullName().toLowerCase())
-            .collect(Collectors.toSet());
+        Set<String> importedFullNames = new HashSet<>(repositoryEntityRepository.findAllFullNamesLowerCase());
 
         return gitHubClient.fetchRemoteRepositories(token, query, page, perPage, importedFullNames);
     }
 
-    @Transactional
     public RepositoryResponse importRepository(GitHubImportRepositoryRequest request) {
         String fullName = request.fullName().trim();
         String name = fullName.contains("/") ? fullName.substring(fullName.indexOf('/') + 1) : fullName;
@@ -199,7 +236,14 @@ public class GitHubOAuthService {
         return created;
     }
 
-    private GitHubConnectionStatusResponse toStatusResponse(GitHubConnection conn) {
+    private <T> T runInRequiresNewTx(Supplier<T> action) {
+        if (requiresNewTx != null) {
+            return requiresNewTx.execute(status -> action.get());
+        }
+        return action.get();
+    }
+
+    private GitHubConnectionStatusResponse toStatusResponse(GitHubConnection conn, String accessToken) {
         return new GitHubConnectionStatusResponse(
             true,
             conn.getGithubLogin(),
@@ -207,7 +251,7 @@ public class GitHubOAuthService {
             conn.getTokenScope(),
             conn.getConnectedAt(),
             isOAuthConfigured(),
-            toRateLimitDto(gitHubClient.getLastRateLimit())
+            toRateLimitDto(gitHubClient.getLastRateLimit(accessToken))
         );
     }
 

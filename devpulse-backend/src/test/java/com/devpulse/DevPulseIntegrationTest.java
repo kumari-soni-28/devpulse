@@ -201,5 +201,20 @@ class DevPulseIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(header().string("Content-Disposition", containsString("devpulse-report-" + reportId + ".csv")))
             .andExpect(content().string(containsString("REPORT_SUMMARY")));
+
+        // 8. Non-member DEVELOPER is blocked from reading/mutating foreign project issues, tasks, and repo sync (403)
+        mockMvc.perform(get("/api/v1/issues/" + issueId)
+                .header("Authorization", "Bearer " + devToken))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/v1/issues/" + issueId + "/status")
+                .header("Authorization", "Bearer " + devToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new IssueStatusUpdateRequest(IssueStatus.IN_PROGRESS, "No access"))))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/repositories/" + repoId + "/sync")
+                .header("Authorization", "Bearer " + devToken))
+            .andExpect(status().isForbidden());
     }
 }

@@ -1,5 +1,6 @@
 package com.devpulse.controller;
 
+import com.devpulse.config.AppProperties;
 import com.devpulse.dto.request.LoginRequest;
 import com.devpulse.dto.request.RegisterRequest;
 import com.devpulse.dto.response.AuthResponse;
@@ -16,9 +17,11 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final AppProperties appProperties;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, AppProperties appProperties) {
         this.authService = authService;
+        this.appProperties = appProperties;
     }
 
     @PostMapping("/register")
@@ -35,9 +38,14 @@ public class AuthController {
     }
 
     private String resolveClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            return forwarded.split(",")[0].trim();
+        if (appProperties.getSecurity().getLoginRateLimit().isTrustProxyHeaders()) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (StringUtils.hasText(forwarded)) {
+                String candidate = forwarded.split(",")[0].trim();
+                if (StringUtils.hasText(candidate) && candidate.length() <= 64) {
+                    return candidate;
+                }
+            }
         }
         return request.getRemoteAddr();
     }

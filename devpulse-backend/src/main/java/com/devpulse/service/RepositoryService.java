@@ -15,15 +15,20 @@ import com.devpulse.repository.*;
 import com.devpulse.security.SecurityUtils;
 import com.devpulse.security.TokenEncryptionService;
 import jakarta.persistence.criteria.Predicate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Supplier;
 
 @Service
 public class RepositoryService {
@@ -41,6 +46,7 @@ public class RepositoryService {
     private final RepositoryMapper repositoryMapper;
     private final IssueMapper issueMapper;
     private final ActivityLogService activityLogService;
+    private final TransactionTemplate requiresNewTx;
 
     public RepositoryService(
             RepositoryEntityRepository repositoryEntityRepository,
@@ -57,6 +63,28 @@ public class RepositoryService {
             IssueMapper issueMapper,
             ActivityLogService activityLogService
     ) {
+        this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
+            userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, null);
+    }
+
+    @Autowired
+    public RepositoryService(
+            RepositoryEntityRepository repositoryEntityRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            UserRepository userRepository,
+            GitHubConnectionRepository gitHubConnectionRepository,
+            TokenEncryptionService tokenEncryptionService,
+            ProjectService projectService,
+            UserService userService,
+            GitHubIntegrationClient gitHubIntegrationClient,
+            RepositoryMapper repositoryMapper,
+            IssueMapper issueMapper,
+            ActivityLogService activityLogService,
+            PlatformTransactionManager transactionManager
+    ) {
         this.repositoryEntityRepository = repositoryEntityRepository;
         this.commitRepository = commitRepository;
         this.pullRequestRepository = pullRequestRepository;
@@ -70,6 +98,13 @@ public class RepositoryService {
         this.repositoryMapper = repositoryMapper;
         this.issueMapper = issueMapper;
         this.activityLogService = activityLogService;
+        if (transactionManager != null) {
+            TransactionTemplate template = new TransactionTemplate(transactionManager);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTx = template;
+        } else {
+            this.requiresNewTx = null;
+        }
     }
 
     @Transactional
@@ -116,10 +151,22 @@ public class RepositoryService {
             String search,
             Pageable pageable
     ) {
+        List<Long> accessibleProjectIds = null;
+        if (projectId != null) {
+            projectService.verifyProjectMemberAccess(projectService.findProjectOrThrow(projectId));
+        } else {
+            accessibleProjectIds = projectService.getAccessibleProjectIdsForCurrentUser();
+            if (accessibleProjectIds != null && accessibleProjectIds.isEmpty()) {
+                return PagedResponse.from(Page.empty(pageable), repositoryMapper::toResponse);
+            }
+        }
+        final List<Long> scopedIds = accessibleProjectIds;
         Specification<Repository> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (projectId != null) {
                 predicates.add(cb.equal(root.get("project").get("id"), projectId));
+            } else if (scopedIds != null) {
+                predicates.add(root.get("project").get("id").in(scopedIds));
             }
             if (StringUtils.hasText(language)) {
                 predicates.add(cb.equal(cb.lower(root.get("primaryLanguage")), language.trim().toLowerCase()));
@@ -144,12 +191,15 @@ public class RepositoryService {
 
     @Transactional(readOnly = true)
     public RepositoryResponse getRepositoryById(Long id) {
-        return repositoryMapper.toResponse(findRepositoryOrThrow(id));
+        Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectMemberAccess(repo.getProject());
+        return repositoryMapper.toResponse(repo);
     }
 
     @Transactional(readOnly = true)
     public RepositoryDetailsResponse getRepositoryDetails(Long id) {
         Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectMemberAccess(repo.getProject());
         List<Commit> commits = commitRepository.findByRepositoryId(id);
         List<PullRequest> prs = pullRequestRepository.findByRepositoryId(id);
         long openPrs = prs.stream().filter(pr -> pr.getState() == PullRequestState.OPEN || pr.getState() == PullRequestState.DRAFT).count();
@@ -169,13 +219,15 @@ public class RepositoryService {
 
     @Transactional(readOnly = true)
     public List<ContributorStatsResponse> getRepositoryContributors(Long id) {
-        findRepositoryOrThrow(id);
+        Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectMemberAccess(repo.getProject());
         return aggregateContributors(commitRepository.findByRepositoryId(id), pullRequestRepository.findByRepositoryId(id));
     }
 
     @Transactional(readOnly = true)
     public PagedResponse<IssueResponse> getRepositoryIssues(Long id, Pageable pageable) {
-        findRepositoryOrThrow(id);
+        Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectMemberAccess(repo.getProject());
         return PagedResponse.from(issueRepository.findByRepositoryId(id, pageable), issueMapper::toResponse);
     }
 
@@ -210,73 +262,99 @@ public class RepositoryService {
             "Removed repository " + fullName + " from project " + project.getProjectKey(), null);
     }
 
-    @Transactional
     public RepositoryResponse syncRepository(Long id) {
-        User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
-        String userToken = resolveUserGitHubToken(actor.getId());
-        return executeSync(id, actor, userToken);
-    }
-
-    @Transactional
-    public void syncRepositoryScheduled(Long id) {
-        Repository repo = findRepositoryOrThrow(id);
-        User owner = repo.getProject().getOwner();
-        String ownerToken = resolveUserGitHubToken(owner.getId());
-        executeSync(id, owner, ownerToken);
-    }
-
-    private RepositoryResponse executeSync(Long id, User actor, String userToken) {
-        Repository repo = findRepositoryOrThrow(id);
-        repo.setSyncStatus(SyncStatus.SYNCING);
-        repositoryEntityRepository.save(repo);
-
-        try {
-            GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(repo.getFullName(), userToken);
-            if (StringUtils.hasText(snapshot.ownerLogin())) {
-                repo.setGithubOwner(snapshot.ownerLogin());
-            }
-            repo.setDefaultBranch(snapshot.defaultBranch());
-            if (snapshot.primaryLanguage() != null) {
-                repo.setPrimaryLanguage(snapshot.primaryLanguage());
-            }
-            if (snapshot.description() != null) {
-                repo.setDescription(snapshot.description());
-            }
-            repo.setPrivate(snapshot.isPrivate());
-            repo.setStarsCount(snapshot.starsCount());
-            repo.setForksCount(snapshot.forksCount());
-            repo.setOpenIssuesCount(snapshot.openIssuesCount());
-
-            int addedCommits = upsertCommits(repo, snapshot.commits());
-            int syncedPrs = upsertPullRequests(repo, snapshot.pullRequests());
-            int syncedIssues = upsertIssues(repo, snapshot.issues(), actor);
-
-            repo.setSyncStatus(SyncStatus.SYNCED);
-            repo.setLastSyncedAt(Instant.now());
-            Repository synced = repositoryEntityRepository.save(repo);
-
-            activityLogService.record(synced.getProject(), actor, "REPOSITORY", synced.getId(), "REPOSITORY_SYNCED",
-                "Synced repository " + synced.getFullName() + " (" + addedCommits + " new commits, "
-                    + syncedPrs + " PRs, " + syncedIssues + " issues)", null);
-
-            return repositoryMapper.toResponse(synced);
-        } catch (RuntimeException ex) {
-            repo.setSyncStatus(SyncStatus.FAILED);
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        SyncPrep prep = runInRequiresNewTx(() -> {
+            Repository repo = findRepositoryOrThrow(id);
+            projectService.verifyProjectMemberAccess(repo.getProject());
+            User actor = userService.findUserOrThrow(currentUserId);
+            String userToken = resolveUserGitHubToken(actor.getId());
+            repo.setSyncStatus(SyncStatus.SYNCING);
             repositoryEntityRepository.save(repo);
+            return new SyncPrep(repo.getFullName(), actor.getId(), userToken);
+        });
+        return executeSyncAfterPrep(id, prep);
+    }
+
+    public void syncRepositoryScheduled(Long id) {
+        SyncPrep prep = runInRequiresNewTx(() -> {
+            Repository repo = findRepositoryOrThrow(id);
+            User owner = repo.getProject().getOwner();
+            String ownerToken = resolveUserGitHubToken(owner.getId());
+            repo.setSyncStatus(SyncStatus.SYNCING);
+            repositoryEntityRepository.save(repo);
+            return new SyncPrep(repo.getFullName(), owner.getId(), ownerToken);
+        });
+        executeSyncAfterPrep(id, prep);
+    }
+
+    private RepositoryResponse executeSyncAfterPrep(Long id, SyncPrep prep) {
+        try {
+            GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(prep.fullName(), prep.userToken());
+            return runInRequiresNewTx(() -> {
+                Repository repo = findRepositoryOrThrow(id);
+                User actor = userService.findUserOrThrow(prep.actorUserId());
+                if (StringUtils.hasText(snapshot.ownerLogin())) {
+                    repo.setGithubOwner(snapshot.ownerLogin());
+                }
+                repo.setDefaultBranch(snapshot.defaultBranch());
+                if (snapshot.primaryLanguage() != null) {
+                    repo.setPrimaryLanguage(snapshot.primaryLanguage());
+                }
+                if (snapshot.description() != null) {
+                    repo.setDescription(snapshot.description());
+                }
+                repo.setPrivate(snapshot.isPrivate());
+                repo.setStarsCount(snapshot.starsCount());
+                repo.setForksCount(snapshot.forksCount());
+                repo.setOpenIssuesCount(snapshot.openIssuesCount());
+
+                int addedCommits = upsertCommits(repo, snapshot.commits());
+                int syncedPrs = upsertPullRequests(repo, snapshot.pullRequests());
+                int syncedIssues = upsertIssues(repo, snapshot.issues(), actor);
+
+                repo.setSyncStatus(SyncStatus.SYNCED);
+                repo.setLastSyncedAt(Instant.now());
+                Repository synced = repositoryEntityRepository.save(repo);
+
+                activityLogService.record(synced.getProject(), actor, "REPOSITORY", synced.getId(), "REPOSITORY_SYNCED",
+                    "Synced repository " + synced.getFullName() + " (" + addedCommits + " new commits, "
+                        + syncedPrs + " PRs, " + syncedIssues + " issues)", null);
+
+                return repositoryMapper.toResponse(synced);
+            });
+        } catch (RuntimeException ex) {
+            runInRequiresNewTx(() -> {
+                Repository repo = findRepositoryOrThrow(id);
+                repo.setSyncStatus(SyncStatus.FAILED);
+                repositoryEntityRepository.save(repo);
+                return null;
+            });
             throw ex;
         }
     }
 
+    private <T> T runInRequiresNewTx(Supplier<T> action) {
+        if (requiresNewTx != null) {
+            return requiresNewTx.execute(status -> action.get());
+        }
+        return action.get();
+    }
+
+    private record SyncPrep(String fullName, Long actorUserId, String userToken) {}
+
     @Transactional(readOnly = true)
     public PagedResponse<CommitResponse> getRepositoryCommits(Long repositoryId, Pageable pageable) {
-        findRepositoryOrThrow(repositoryId);
+        Repository repo = findRepositoryOrThrow(repositoryId);
+        projectService.verifyProjectMemberAccess(repo.getProject());
         return PagedResponse.from(commitRepository.findByRepositoryId(repositoryId, pageable),
             repositoryMapper::toCommitResponse);
     }
 
     @Transactional(readOnly = true)
     public PagedResponse<PullRequestResponse> getRepositoryPullRequests(Long repositoryId, Pageable pageable) {
-        findRepositoryOrThrow(repositoryId);
+        Repository repo = findRepositoryOrThrow(repositoryId);
+        projectService.verifyProjectMemberAccess(repo.getProject());
         return PagedResponse.from(pullRequestRepository.findByRepositoryId(repositoryId, pageable),
             repositoryMapper::toPullRequestResponse);
     }

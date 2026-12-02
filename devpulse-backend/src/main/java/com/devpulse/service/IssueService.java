@@ -64,6 +64,7 @@ public class IssueService {
     @Transactional
     public IssueResponse createIssue(IssueCreateRequest request) {
         Project project = projectService.findProjectOrThrow(request.projectId());
+        projectService.verifyProjectMemberAccess(project);
         Repository repository = resolveProjectRepository(project, request.repositoryId());
         User reporter = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         User assignee = request.assigneeId() != null ? userService.findUserOrThrow(request.assigneeId()) : null;
@@ -107,10 +108,22 @@ public class IssueService {
             String search,
             Pageable pageable
     ) {
+        List<Long> accessibleProjectIds = null;
+        if (projectId != null) {
+            projectService.verifyProjectMemberAccess(projectService.findProjectOrThrow(projectId));
+        } else {
+            accessibleProjectIds = projectService.getAccessibleProjectIdsForCurrentUser();
+            if (accessibleProjectIds != null && accessibleProjectIds.isEmpty()) {
+                return PagedResponse.from(Page.empty(pageable), issueMapper::toResponse);
+            }
+        }
+        final List<Long> scopedIds = accessibleProjectIds;
         Specification<Issue> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (projectId != null) {
                 predicates.add(cb.equal(root.get("project").get("id"), projectId));
+            } else if (scopedIds != null) {
+                predicates.add(root.get("project").get("id").in(scopedIds));
             }
             if (repositoryId != null) {
                 predicates.add(cb.equal(root.get("repository").get("id"), repositoryId));
@@ -148,12 +161,15 @@ public class IssueService {
 
     @Transactional(readOnly = true)
     public IssueResponse getIssueById(Long id) {
-        return issueMapper.toResponse(findIssueOrThrow(id));
+        Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
+        return issueMapper.toResponse(issue);
     }
 
     @Transactional(readOnly = true)
     public List<IssueHistoryResponse> getIssueHistory(Long id) {
-        findIssueOrThrow(id);
+        Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
         return issueHistoryRepository.findByIssueIdOrderByCreatedAtDesc(id).stream()
             .map(issueMapper::toHistoryResponse)
             .toList();
@@ -162,6 +178,7 @@ public class IssueService {
     @Transactional
     public IssueResponse updateIssue(Long id, IssueUpdateRequest request) {
         Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         IssueStatus prevStatus = issue.getStatus();
@@ -201,6 +218,7 @@ public class IssueService {
     @Transactional
     public IssueResponse assignIssue(Long id, IssueAssignRequest request) {
         Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
         User assignee = userService.findUserOrThrow(request.assigneeId());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         String prevAssignee = issue.getAssignee() != null ? issue.getAssignee().getUsername() : "Unassigned";
@@ -218,6 +236,7 @@ public class IssueService {
     @Transactional
     public IssueResponse updateIssueStatus(Long id, IssueStatusUpdateRequest request) {
         Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         IssueStatus previous = issue.getStatus();
 
@@ -250,6 +269,7 @@ public class IssueService {
     @Transactional
     public void deleteIssue(Long id) {
         Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectMemberAccess(issue.getProject());
         Project project = issue.getProject();
         String key = issue.getIssueKey();
         issueRepository.delete(issue);

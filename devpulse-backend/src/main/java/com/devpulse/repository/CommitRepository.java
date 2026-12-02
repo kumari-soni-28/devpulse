@@ -34,4 +34,8 @@ public interface CommitRepository extends JpaRepository<Commit, Long> {
     @Query("SELECT c.committedAt FROM Commit c WHERE c.committedAt >= :cutoff " +
            "AND (:projectId IS NULL OR c.repository.project.id = :projectId)")
     List<Instant> findCommitTimestampsSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
+
+    @Query("SELECT c.committedAt, COALESCE(c.additions, 0), COALESCE(c.deletions, 0) FROM Commit c " +
+           "WHERE c.committedAt >= :cutoff AND (:projectId IS NULL OR c.repository.project.id = :projectId)")
+    List<Object[]> findCommitStatsSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
 }

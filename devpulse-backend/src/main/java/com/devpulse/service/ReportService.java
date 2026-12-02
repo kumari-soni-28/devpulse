@@ -158,10 +158,16 @@ public class ReportService {
 
         List<Repository> repos = repositoryEntityRepository.findByProjectId(project.getId());
         List<Commit> commits = commitRepository.findByRepositoryProjectId(project.getId()).stream()
-            .filter(c -> c.getCommittedAt() != null && !c.getCommittedAt().isBefore(startInstant) && !c.getCommittedAt().isAfter(endInstant))
+            .filter(c -> isWithinPeriod(c.getCommittedAt(), startInstant, endInstant))
             .toList();
-        List<PullRequest> prs = pullRequestRepository.findByRepositoryProjectId(project.getId());
-        List<Issue> issues = issueRepository.findByProjectId(project.getId());
+        List<PullRequest> prs = pullRequestRepository.findByRepositoryProjectId(project.getId()).stream()
+            .filter(p -> isWithinPeriod(p.getCreatedAt(), startInstant, endInstant)
+                || isWithinPeriod(p.getMergedAt(), startInstant, endInstant))
+            .toList();
+        List<Issue> issues = issueRepository.findByProjectId(project.getId()).stream()
+            .filter(iss -> isWithinPeriod(iss.getCreatedAt(), startInstant, endInstant)
+                || isWithinPeriod(iss.getResolvedAt(), startInstant, endInstant))
+            .toList();
 
         StringBuilder sb = new StringBuilder();
         sb.append("Section,Item,Metric1,Metric2,Metric3,Metric4,Details\n");
@@ -200,6 +206,10 @@ public class ReportService {
         }
 
         return sb.toString();
+    }
+
+    private boolean isWithinPeriod(Instant timestamp, Instant startInstant, Instant endInstant) {
+        return timestamp != null && !timestamp.isBefore(startInstant) && !timestamp.isAfter(endInstant);
     }
 
     private Report findReportOrThrow(Long id) {

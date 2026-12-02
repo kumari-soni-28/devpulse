@@ -42,6 +42,9 @@ public class LoginRateLimiter {
     public void recordFailure(String key) {
         Instant now = Instant.now();
         Instant cutoff = now.minusSeconds(windowSeconds);
+        if (attemptsByKey.size() > 512) {
+            pruneStaleEntries(cutoff);
+        }
         Deque<Instant> timestamps = attemptsByKey.computeIfAbsent(key, k -> new ArrayDeque<>());
         synchronized (timestamps) {
             pruneOld(timestamps, cutoff);
@@ -51,6 +54,16 @@ public class LoginRateLimiter {
 
     public void recordSuccess(String key) {
         attemptsByKey.remove(key);
+    }
+
+    private void pruneStaleEntries(Instant cutoff) {
+        attemptsByKey.entrySet().removeIf(entry -> {
+            Deque<Instant> timestamps = entry.getValue();
+            synchronized (timestamps) {
+                pruneOld(timestamps, cutoff);
+                return timestamps.isEmpty();
+            }
+        });
     }
 
     private void pruneOld(Deque<Instant> timestamps, Instant cutoff) {

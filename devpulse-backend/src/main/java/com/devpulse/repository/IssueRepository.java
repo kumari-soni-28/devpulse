@@ -4,10 +4,13 @@ import com.devpulse.entity.Issue;
 import com.devpulse.entity.enums.IssueStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.lang.Nullable;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -15,6 +18,10 @@ import java.util.List;
 import java.util.Optional;
 
 public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecificationExecutor<Issue> {
+    @Override
+    @EntityGraph(attributePaths = {"project", "repository", "reporter", "assignee", "resolvedBy"})
+    Page<Issue> findAll(@Nullable Specification<Issue> spec, Pageable pageable);
+
     long countByProjectId(Long projectId);
     long countByProjectIdAndStatusIn(Long projectId, Collection<IssueStatus> statuses);
     long countByProjectIdAndStatusInAndResolvedAtBetween(Long projectId, Collection<IssueStatus> statuses, Instant start, Instant end);

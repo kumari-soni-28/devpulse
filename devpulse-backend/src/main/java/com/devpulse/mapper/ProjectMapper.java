@@ -10,6 +10,12 @@ import org.springframework.stereotype.Component;
 public class ProjectMapper {
 
     public ProjectResponse toResponse(Project project) {
+        int memberCount = project.getMembers() != null ? project.getMembers().size() : 0;
+        int repoCount = project.getRepositories() != null ? project.getRepositories().size() : 0;
+        return toResponse(project, memberCount, repoCount);
+    }
+
+    public ProjectResponse toResponse(Project project, int memberCount, int repositoryCount) {
         return new ProjectResponse(
             project.getId(),
             project.getName(),
@@ -21,8 +27,8 @@ public class ProjectMapper {
             project.getOwner().getFullName(),
             project.getStartDate(),
             project.getTargetEndDate(),
-            project.getMembers() != null ? project.getMembers().size() : 0,
-            project.getRepositories() != null ? project.getRepositories().size() : 0,
+            memberCount,
+            repositoryCount,
             project.getCreatedAt(),
             project.getUpdatedAt()
         );

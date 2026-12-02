@@ -71,9 +71,7 @@ public class DashboardService {
             ? projectRepository.findById(projectId).map(List::of).orElse(List.of())
             : projectRepository.findAll();
 
-        List<Repository> repositories = projectId != null
-            ? repositoryEntityRepository.findByProjectId(projectId)
-            : repositoryEntityRepository.findAll();
+        long totalRepositories = repositoryEntityRepository.countByOptionalProjectId(projectId);
 
         long totalCommits = commitRepository.countByOptionalProjectId(projectId);
 
@@ -115,11 +113,14 @@ public class DashboardService {
         long overdueTasks = taskRepository.countOverdue(projectId, today);
 
         Instant sixMonthsAgo = YearMonth.from(today).minusMonths(5).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-        List<Instant> commitTimestamps = commitRepository.findCommitTimestampsSince(projectId, sixMonthsAgo);
+        List<Object[]> commitStats = commitRepository.findCommitStatsSince(projectId, sixMonthsAgo);
+        List<Instant> commitTimestamps = commitStats.stream()
+            .map(row -> (Instant) row[0])
+            .toList();
         List<Object[]> prDates = pullRequestRepository.findPrDatesSince(projectId, sixMonthsAgo);
         List<Object[]> issueProjections = issueRepository.findIssueAnalyticsProjections(projectId);
 
-        List<DashboardSummaryResponse.WeeklyCommitPoint> weeklyCommits = buildWeeklyCommits(commitTimestamps, today);
+        List<DashboardSummaryResponse.WeeklyCommitPoint> weeklyCommits = buildWeeklyCommits(commitStats, today);
         List<DashboardSummaryResponse.MonthlyActivityPoint> monthlyActivity = buildMonthlyActivity(commitTimestamps, prDates, issueProjections, today);
         List<DashboardSummaryResponse.IssueTrendPoint> issueTrend = buildIssueTrend(issueProjections, today);
         List<DashboardSummaryResponse.DeveloperComparisonPoint> developerComparison = buildDeveloperComparison(projectId, issueProjections);
@@ -139,7 +140,7 @@ public class DashboardService {
 
         return new DashboardSummaryResponse(
             projects.size(),
-            repositories.size(),
+            totalRepositories,
             totalCommits,
             openPrs,
             mergedPrs,
@@ -158,7 +159,7 @@ public class DashboardService {
         );
     }
 
-    private List<DashboardSummaryResponse.WeeklyCommitPoint> buildWeeklyCommits(List<Instant> commitTimestamps, LocalDate today) {
+    private List<DashboardSummaryResponse.WeeklyCommitPoint> buildWeeklyCommits(List<Object[]> commitStats, LocalDate today) {
         List<DashboardSummaryResponse.WeeklyCommitPoint> points = new ArrayList<>();
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MMM d");
 
@@ -168,8 +169,18 @@ public class DashboardService {
             Instant start = weekStart.atStartOfDay(ZoneOffset.UTC).toInstant();
             Instant end = weekEnd.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 
-            long count = commitTimestamps.stream().filter(ts -> ts != null && !ts.isBefore(start) && ts.isBefore(end)).count();
-            points.add(new DashboardSummaryResponse.WeeklyCommitPoint(weekStart.format(fmt), count, 0L, 0L));
+            long count = 0L;
+            long additions = 0L;
+            long deletions = 0L;
+            for (Object[] row : commitStats) {
+                Instant ts = (Instant) row[0];
+                if (ts != null && !ts.isBefore(start) && ts.isBefore(end)) {
+                    count++;
+                    additions += row[1] != null ? ((Number) row[1]).longValue() : 0L;
+                    deletions += row[2] != null ? ((Number) row[2]).longValue() : 0L;
+                }
+            }
+            points.add(new DashboardSummaryResponse.WeeklyCommitPoint(weekStart.format(fmt), count, additions, deletions));
         }
         return points;
     }

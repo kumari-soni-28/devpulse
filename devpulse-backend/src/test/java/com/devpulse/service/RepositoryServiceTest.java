@@ -225,4 +225,40 @@ class RepositoryServiceTest {
         verify(pullRequestRepository).save(any());
         verify(issueRepository).save(any());
     }
+
+    @Test
+    void syncRepository_ShouldPersistFailedStatusInCommittedTxWhenGitHubFails() {
+        Repository repo = new Repository();
+        repo.setId(77L);
+        repo.setProject(project);
+        repo.setName("devpulse-api");
+        repo.setFullName("devpulse-org/devpulse-api");
+        repo.setRepoUrl("https://github.com/devpulse-org/devpulse-api");
+        repo.setProvider(GitProvider.GITHUB);
+        repo.setDefaultBranch("main");
+
+        org.springframework.transaction.PlatformTransactionManager txManager =
+            mock(org.springframework.transaction.PlatformTransactionManager.class);
+        org.springframework.transaction.TransactionStatus txStatus =
+            new org.springframework.transaction.support.SimpleTransactionStatus();
+        when(txManager.getTransaction(any())).thenReturn(txStatus);
+
+        RepositoryService txRepoService = new RepositoryService(
+            repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
+            userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
+            gitHubIntegrationClient, new RepositoryMapper(), new IssueMapper(), activityLogService, txManager
+        );
+
+        when(repositoryEntityRepository.findById(77L)).thenReturn(Optional.of(repo));
+        when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userService.findUserOrThrow(1L)).thenReturn(actor);
+        when(gitHubConnectionRepository.findByUserId(1L)).thenReturn(Optional.empty());
+        when(gitHubIntegrationClient.fetchRepositorySnapshot(eq("devpulse-org/devpulse-api"), isNull()))
+            .thenThrow(new com.devpulse.exception.ExternalIntegrationException("GitHub unavailable"));
+
+        assertThrows(com.devpulse.exception.ExternalIntegrationException.class, () -> txRepoService.syncRepository(77L));
+        assertEquals(SyncStatus.FAILED, repo.getSyncStatus());
+        verify(txManager, times(2)).commit(txStatus);
+        verify(txManager, never()).rollback(txStatus);
+    }
 }

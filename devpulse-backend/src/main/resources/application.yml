@@ -7,6 +7,8 @@ server:
 spring:
   application:
     name: devpulse-backend
+  config:
+    import: optional:file:.env[.properties]
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:prod}
 
@@ -53,6 +55,7 @@ devpulse:
     login-rate-limit:
       max-attempts: ${LOGIN_RATE_LIMIT_MAX_ATTEMPTS:5}
       window-seconds: ${LOGIN_RATE_LIMIT_WINDOW_SECONDS:300}
+      trust-proxy-headers: ${TRUST_PROXY_HEADERS:false}
   github:
     api-base-url: ${GITHUB_API_BASE_URL:https://api.github.com}
     oauth-base-url: ${GITHUB_OAUTH_BASE_URL:https://github.com}

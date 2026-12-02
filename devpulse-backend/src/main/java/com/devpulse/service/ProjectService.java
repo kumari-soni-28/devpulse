@@ -18,6 +18,7 @@ import com.devpulse.exception.ResourceNotFoundException;
 import com.devpulse.mapper.ProjectMapper;
 import com.devpulse.repository.ProjectMemberRepository;
 import com.devpulse.repository.ProjectRepository;
+import com.devpulse.repository.RepositoryEntityRepository;
 import com.devpulse.security.SecurityUtils;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -36,6 +37,7 @@ public class ProjectService {
 
     private final ProjectRepository projectRepository;
     private final ProjectMemberRepository projectMemberRepository;
+    private final RepositoryEntityRepository repositoryEntityRepository;
     private final UserService userService;
     private final ProjectMapper projectMapper;
     private final ActivityLogService activityLogService;
@@ -47,8 +49,21 @@ public class ProjectService {
             ProjectMapper projectMapper,
             ActivityLogService activityLogService
     ) {
+        this(projectRepository, projectMemberRepository, null, userService, projectMapper, activityLogService);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProjectService(
+            ProjectRepository projectRepository,
+            ProjectMemberRepository projectMemberRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            UserService userService,
+            ProjectMapper projectMapper,
+            ActivityLogService activityLogService
+    ) {
         this.projectRepository = projectRepository;
         this.projectMemberRepository = projectMemberRepository;
+        this.repositoryEntityRepository = repositoryEntityRepository;
         this.userService = userService;
         this.projectMapper = projectMapper;
         this.activityLogService = activityLogService;
@@ -116,7 +131,23 @@ public class ProjectService {
         };
 
         Page<Project> page = projectRepository.findAll(spec, pageable);
-        return PagedResponse.from(page, projectMapper::toResponse);
+        List<Long> projectIds = page.getContent().stream().map(Project::getId).toList();
+        if (projectIds.isEmpty() || repositoryEntityRepository == null) {
+            return PagedResponse.from(page, projectMapper::toResponse);
+        }
+        java.util.Map<Long, Integer> memberCounts = new java.util.HashMap<>();
+        for (Object[] row : projectMemberRepository.countGroupedByProjectIds(projectIds)) {
+            memberCounts.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+        }
+        java.util.Map<Long, Integer> repoCounts = new java.util.HashMap<>();
+        for (Object[] row : repositoryEntityRepository.countGroupedByProjectIds(projectIds)) {
+            repoCounts.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+        }
+        return PagedResponse.from(page, p -> projectMapper.toResponse(
+            p,
+            memberCounts.getOrDefault(p.getId(), 0),
+            repoCounts.getOrDefault(p.getId(), 0)
+        ));
     }
 
     @Transactional(readOnly = true)
@@ -161,7 +192,12 @@ public class ProjectService {
         if (!isAdmin && !project.getOwner().getId().equals(currentUserId)) {
             throw new ForbiddenOperationException("Only the project owner or an ADMIN can delete this project");
         }
+        String name = project.getName();
+        String key = project.getProjectKey();
+        User actor = userService.findUserOrThrow(currentUserId);
         projectRepository.delete(project);
+        activityLogService.record(null, actor, "PROJECT", id, "PROJECT_DELETED",
+            "Deleted project '" + name + "' (" + key + ")", null);
     }
 
     @Transactional
@@ -248,6 +284,29 @@ public class ProjectService {
         if (!isPrivileged && !isOwner) {
             throw new ForbiddenOperationException("Insufficient permissions to manage project " + project.getProjectKey());
         }
+    }
+
+    public void verifyProjectMemberAccess(Project project) {
+        if (SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER")) {
+            return;
+        }
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isOwner = project.getOwner() != null && project.getOwner().getId().equals(currentUserId);
+        if (isOwner || projectMemberRepository.existsByProjectIdAndUserId(project.getId(), currentUserId)) {
+            return;
+        }
+        throw new ForbiddenOperationException("You do not have membership access to project " + project.getProjectKey());
+    }
+
+    public List<Long> getAccessibleProjectIdsForCurrentUser() {
+        if (SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER")) {
+            return null;
+        }
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
+        ids.addAll(projectMemberRepository.findProjectIdsByUserId(currentUserId));
+        ids.addAll(projectRepository.findProjectIdsByOwnerId(currentUserId));
+        return new ArrayList<>(ids);
     }
 
     private void validateDates(ProjectRequest request) {
