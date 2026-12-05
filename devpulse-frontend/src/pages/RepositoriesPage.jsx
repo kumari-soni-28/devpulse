@@ -1,16 +1,43 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, ExternalLink, GitBranch, GitFork, Github, Plus, RefreshCw, Search, Star, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ExternalLink,
+  GitBranch,
+  GitFork,
+  Github,
+  Globe,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+} from 'lucide-react';
 import { githubApi, projectApi, repositoryApi } from '../api/services';
 import { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { Card, EmptyState, ErrorBanner } from '../components/common/Card';
-import { SectionLoader, Spinner } from '../components/common/Spinner';
+import { SectionLoader } from '../components/common/Spinner';
 import Badge from '../components/common/Badge';
 import Modal from '../components/common/Modal';
 import Pagination from '../components/common/Pagination';
 import { formatRelativeTime } from '../utils/formatters';
+
+const FULL_NAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const HTTP_URL_REGEX = /^https?:\/\/.+/i;
+
+const INITIAL_CONNECT_FORM = (defaultProjectId = '') => ({
+  projectId: defaultProjectId,
+  name: '',
+  fullName: '',
+  repoUrl: '',
+  defaultBranch: 'main',
+  primaryLanguage: '',
+  description: '',
+});
 
 export default function RepositoriesPage() {
   const { hasRole } = useAuth();
@@ -27,28 +54,33 @@ export default function RepositoriesPage() {
   const [syncingId, setSyncingId] = useState(null);
   const [error, setError] = useState('');
 
-  // Manual connect modal
+  // Unified Connect Repository modal state
   const [connectModal, setConnectModal] = useState(false);
-  const [form, setForm] = useState({
-    projectId: '',
+  const [form, setForm] = useState(INITIAL_CONNECT_FORM(''));
+  const [pickedIsPrivate, setPickedIsPrivate] = useState(null);
+  const [syncImmediately, setSyncImmediately] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Integrated GitHub repository picker state inside Connect modal
+  const [remoteSearch, setRemoteSearch] = useState('');
+  const [remoteRepos, setRemoteRepos] = useState([]);
+  const [remoteRateLimit, setRemoteRateLimit] = useState(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState('');
+
+  // Edit repository modal state
+  const [editRepo, setEditRepo] = useState(null);
+  const [editForm, setEditForm] = useState({
     name: '',
-    fullName: '',
     repoUrl: '',
     defaultBranch: 'main',
     primaryLanguage: '',
     description: '',
+    autoSyncEnabled: true,
   });
-  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  // GitHub import modal
-  const [importModal, setImportModal] = useState(false);
-  const [importProjectId, setImportProjectId] = useState('');
-  const [remoteQuery, setRemoteQuery] = useState('');
-  const [remotePage, setRemotePage] = useState(1);
-  const [remoteData, setRemoteData] = useState({ items: [], hasNextPage: false, rateLimit: null });
-  const [loadingRemote, setLoadingRemote] = useState(false);
-  const [importingFullName, setImportingFullName] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
 
   const loadRepositories = useCallback(async () => {
     setLoading(true);
@@ -69,7 +101,6 @@ export default function RepositoriesPage() {
       setProjects(projList);
       if (projList.length > 0) {
         setForm((f) => (f.projectId ? f : { ...f, projectId: String(projList[0].id) }));
-        setImportProjectId((pid) => pid || String(projList[0].id));
       }
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to load repositories'));
@@ -82,67 +113,169 @@ export default function RepositoriesPage() {
     loadRepositories();
   }, [loadRepositories]);
 
-  const loadRemoteRepos = useCallback(async (pageNum = 1, q = remoteQuery) => {
-    setLoadingRemote(true);
+  const loadRemoteRepositories = useCallback(async () => {
+    if (!githubApi?.listRemoteRepos) return;
+    setRemoteLoading(true);
+    setRemoteError('');
     try {
-      const res = await githubApi.listRemoteRepos({ query: q || undefined, page: pageNum, perPage: 10 });
-      setRemoteData(res);
-      setRemotePage(pageNum);
+      const res = await githubApi.listRemoteRepos({ page: 1, perPage: 30 });
+      if (!res) {
+        setRemoteRepos([]);
+        setRemoteRateLimit(null);
+        return;
+      }
+      setRemoteRepos(res.items || []);
+      setRemoteRateLimit(res.rateLimit || null);
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to fetch GitHub repositories'));
+      setRemoteRepos([]);
+      setRemoteRateLimit(null);
+      setRemoteError(getErrorMessage(err, 'Unable to load GitHub repositories. You can still enter owner/repo manually below.'));
     } finally {
-      setLoadingRemote(false);
+      setRemoteLoading(false);
     }
-  }, [remoteQuery, toast]);
+  }, []);
 
-  const openImportModal = () => {
-    setImportModal(true);
-    loadRemoteRepos(1, '');
+  const filteredRemoteRepos = useMemo(() => {
+    const q = remoteSearch.trim().toLowerCase();
+    if (!q) return remoteRepos;
+    return remoteRepos.filter(
+      (item) =>
+        item.fullName?.toLowerCase().includes(q) ||
+        item.description?.toLowerCase().includes(q) ||
+        item.primaryLanguage?.toLowerCase().includes(q)
+    );
+  }, [remoteRepos, remoteSearch]);
+
+  const openConnectModal = () => {
+    setNameManuallyEdited(false);
+    setFormError('');
+    setPickedIsPrivate(null);
+    setSyncImmediately(false);
+    setRemoteSearch('');
+    setForm((prev) => ({
+      ...INITIAL_CONNECT_FORM(prev.projectId || (projects[0]?.id ? String(projects[0].id) : '')),
+    }));
+    setConnectModal(true);
+    loadRemoteRepositories();
+  };
+
+  const handleSelectRemoteRepo = (item) => {
+    const fullName = item.fullName || '';
+    const repoName = item.name || (fullName.includes('/') ? fullName.slice(fullName.indexOf('/') + 1) : fullName);
+    setNameManuallyEdited(false);
+    setFormError('');
+    setPickedIsPrivate(Boolean(item.isPrivate ?? item.private));
+    setForm((prev) => ({
+      ...prev,
+      fullName,
+      name: repoName,
+      repoUrl: item.htmlUrl || `https://github.com/${fullName}`,
+      defaultBranch: item.defaultBranch || 'main',
+      primaryLanguage: item.primaryLanguage || '',
+      description: item.description || '',
+    }));
   };
 
   const handleManualConnect = async (e) => {
     e.preventDefault();
+    const trimmedFullName = form.fullName.trim();
+    const trimmedName = form.name.trim();
+    const trimmedUrl = form.repoUrl.trim();
+
+    if (!form.projectId) {
+      setFormError('Please select a DevPulse project.');
+      return;
+    }
+    if (!FULL_NAME_REGEX.test(trimmedFullName)) {
+      setFormError('Full name must follow owner/repository format (e.g. kumari-soni-28/devpulse), not just a username.');
+      return;
+    }
+    if (!HTTP_URL_REGEX.test(trimmedUrl)) {
+      setFormError('Repository URL must start with http:// or https://.');
+      return;
+    }
+
+    setFormError('');
     setSaving(true);
     try {
-      await repositoryApi.create({
+      const payload = {
         ...form,
         projectId: Number(form.projectId),
+        name: trimmedName,
+        fullName: trimmedFullName,
+        repoUrl: trimmedUrl,
+        defaultBranch: form.defaultBranch.trim() || 'main',
+        primaryLanguage: form.primaryLanguage.trim(),
+        description: form.description.trim(),
         provider: 'GITHUB',
-      });
-      toast.success('Repository connected');
+        ...(typeof pickedIsPrivate === 'boolean' ? { isPrivate: pickedIsPrivate } : {}),
+      };
+      const created = await repositoryApi.create(payload);
+
+      if (syncImmediately && created?.id) {
+        try {
+          await repositoryApi.sync(created.id);
+          toast.success(`Connected & synchronized ${trimmedFullName}`);
+        } catch (syncErr) {
+          toast.error(
+            `Connected ${trimmedFullName}, but initial sync failed: ${getErrorMessage(syncErr, 'Sync failed')}`
+          );
+        }
+      } else {
+        toast.success('Repository connected');
+      }
+
       setConnectModal(false);
       setNameManuallyEdited(false);
-      setForm({ projectId: projects[0]?.id ? String(projects[0].id) : '', name: '', fullName: '', repoUrl: '', defaultBranch: 'main', primaryLanguage: '', description: '' });
+      setPickedIsPrivate(null);
+      setSyncImmediately(false);
+      setForm(INITIAL_CONNECT_FORM(projects[0]?.id ? String(projects[0].id) : ''));
       loadRepositories();
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to connect repository'));
+      const msg = getErrorMessage(err, 'Failed to connect repository');
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleImportGitHubRepo = async (fullName) => {
-    if (!importProjectId) {
-      toast.error('Please select a target DevPulse project first');
+  const openEditModal = (repo) => {
+    setEditRepo(repo);
+    setEditForm({
+      name: repo.name || '',
+      repoUrl: repo.repoUrl || '',
+      defaultBranch: repo.defaultBranch || 'main',
+      primaryLanguage: repo.primaryLanguage || '',
+      description: repo.description || '',
+      autoSyncEnabled: repo.autoSyncEnabled ?? true,
+    });
+  };
+
+  const handleEditSave = async (e) => {
+    e.preventDefault();
+    if (!editRepo) return;
+    if (!HTTP_URL_REGEX.test(editForm.repoUrl.trim())) {
+      toast.error('Repository URL must start with http:// or https://.');
       return;
     }
-    setImportingFullName(fullName);
+    setEditSaving(true);
     try {
-      const imported = await githubApi.importRepo({
-        projectId: Number(importProjectId),
-        fullName,
-        syncImmediately: true,
+      await repositoryApi.update(editRepo.id, {
+        name: editForm.name.trim(),
+        repoUrl: editForm.repoUrl.trim(),
+        defaultBranch: editForm.defaultBranch.trim() || 'main',
+        primaryLanguage: editForm.primaryLanguage.trim(),
+        description: editForm.description.trim(),
+        autoSyncEnabled: Boolean(editForm.autoSyncEnabled),
       });
-      if (imported?.syncStatus === 'FAILED') {
-        toast.error(imported.syncError || `Imported ${fullName}, but initial synchronization failed.`);
-      } else {
-        toast.success(`Imported & synced ${fullName}`);
-      }
+      toast.success(`Updated ${editRepo.fullName}`);
+      setEditRepo(null);
+      loadRepositories();
     } catch (err) {
-      toast.error(getErrorMessage(err, `Failed to import ${fullName}`));
+      toast.error(getErrorMessage(err, 'Failed to update repository'));
     } finally {
-      await Promise.allSettled([loadRemoteRepos(remotePage, remoteQuery), loadRepositories()]);
-      setImportingFullName('');
+      setEditSaving(false);
     }
   };
 
@@ -154,6 +287,7 @@ export default function RepositoriesPage() {
       loadRepositories();
     } catch (err) {
       toast.error(getErrorMessage(err, `Sync failed for ${repo.fullName}`));
+      loadRepositories();
     } finally {
       setSyncingId(null);
     }
@@ -178,27 +312,14 @@ export default function RepositoriesPage() {
           <p className="text-xs text-slate-500">Connect GitHub repositories, inspect code metrics, and trigger syncs.</p>
         </div>
         {canManage && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={openImportModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold"
-            >
-              <Github className="h-4 w-4" />
-              Import from GitHub
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setNameManuallyEdited(false);
-                setConnectModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
-            >
-              <Plus className="h-4 w-4" />
-              Connect Repository
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={openConnectModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Plus className="h-4 w-4" />
+            Connect Repository
+          </button>
         )}
       </div>
 
@@ -256,7 +377,7 @@ export default function RepositoriesPage() {
           <EmptyState
             icon={GitBranch}
             title="No repositories connected"
-            description="Import repositories from GitHub or connect one by owner/repo full name."
+            description="Connect a GitHub repository by selecting from your GitHub account or entering owner/repo full name."
           />
         ) : (
           <>
@@ -277,10 +398,35 @@ export default function RepositoriesPage() {
                   {data.content.map((repo) => (
                     <tr key={repo.id} className="hover:bg-slate-50/80">
                       <td className="px-5 py-3.5">
-                        <Link to={`/repositories/${repo.id}`} className="font-semibold text-slate-900 hover:text-indigo-600">
-                          {repo.fullName}
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link to={`/repositories/${repo.id}`} className="font-semibold text-slate-900 hover:text-indigo-600">
+                            {repo.fullName}
+                          </Link>
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              repo.isPrivate ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {repo.isPrivate ? <Lock className="h-2.5 w-2.5" /> : <Globe className="h-2.5 w-2.5" />}
+                            {repo.isPrivate ? 'Private' : 'Public'}
+                          </span>
+                          {repo.repoUrl && (
+                            <a
+                              href={repo.repoUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Open on GitHub"
+                              className="text-slate-400 hover:text-indigo-600"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
                         {repo.description && <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">{repo.description}</p>}
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Default: <code className="font-mono text-slate-600">{repo.defaultBranch || 'main'}</code>
+                          {repo.branchesCount > 0 && ` · ${repo.branchesCount} branches`}
+                        </p>
                       </td>
                       <td className="px-5 py-3.5 font-mono text-xs text-indigo-600">{repo.projectKey}</td>
                       <td className="px-5 py-3.5 text-xs text-slate-600">{repo.primaryLanguage || '—'}</td>
@@ -293,7 +439,12 @@ export default function RepositoriesPage() {
                         </span>
                       </td>
                       <td className="px-5 py-3.5">
-                        <Badge value={repo.syncStatus} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge value={repo.syncStatus} />
+                          <span className="text-[10px] font-medium text-slate-400">
+                            {repo.autoSyncEnabled === false ? 'Manual' : 'Auto'}
+                          </span>
+                        </div>
                         {repo.syncStatus === 'FAILED' && repo.syncError && (
                           <p className="text-[11px] text-rose-600 mt-1 max-w-xs line-clamp-2" title={repo.syncError}>
                             {repo.syncError}
@@ -307,10 +458,14 @@ export default function RepositoriesPage() {
                             type="button"
                             disabled={syncingId === repo.id}
                             onClick={() => handleSync(repo)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-medium disabled:opacity-50 ${
+                              repo.syncStatus === 'FAILED'
+                                ? 'border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100'
+                                : 'border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
                           >
                             <RefreshCw className={`h-3 w-3 ${syncingId === repo.id ? 'animate-spin' : ''}`} />
-                            {syncingId === repo.id ? 'Syncing' : 'Sync'}
+                            {syncingId === repo.id ? 'Syncing' : repo.syncStatus === 'FAILED' ? 'Retry' : 'Sync'}
                           </button>
                           <Link
                             to={`/repositories/${repo.id}`}
@@ -319,13 +474,24 @@ export default function RepositoriesPage() {
                             Details
                           </Link>
                           {canManage && (
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(repo)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                aria-label={`Edit ${repo.fullName}`}
+                                onClick={() => openEditModal(repo)}
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-md hover:bg-indigo-50"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${repo.fullName}`}
+                                onClick={() => handleDelete(repo)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -344,14 +510,121 @@ export default function RepositoriesPage() {
         )}
       </Card>
 
-      {/* Connect Manually Modal */}
+      {/* Unified Connect Repository Modal (GitHub Picker + Manual Entry) */}
       <Modal
         open={connectModal}
         onClose={() => setConnectModal(false)}
         title="Connect GitHub Repository"
-        subtitle="Link a repository to a DevPulse project."
+        subtitle="Select a repository from your linked GitHub account or enter owner/repo manually."
+        maxWidth="max-w-2xl"
       >
-        <form onSubmit={handleManualConnect} className="space-y-3.5">
+        <form onSubmit={handleManualConnect} className="space-y-4">
+          {/* Embedded GitHub Repository Picker */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Github className="h-4 w-4 text-slate-700" />
+                <span className="text-xs font-semibold text-slate-800">Pick from Connected GitHub Account</span>
+                {remoteRateLimit?.remaining != null && (
+                  <span className="text-[11px] text-slate-400">
+                    API quota: {remoteRateLimit.remaining}/{remoteRateLimit.limit}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={loadRemoteRepositories}
+                disabled={remoteLoading}
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${remoteLoading ? 'animate-spin' : ''}`} />
+                Refresh GitHub List
+              </button>
+            </div>
+
+            {remoteRepos.length > 0 && (
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={remoteSearch}
+                  onChange={(e) => setRemoteSearch(e.target.value)}
+                  placeholder="Filter your GitHub repositories by name, language, or description..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+            )}
+
+            {remoteLoading ? (
+              <p className="text-xs text-slate-500 py-2">Loading your GitHub repositories...</p>
+            ) : remoteError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                <span>{remoteError}</span>
+                <Link to="/settings" className="font-semibold underline hover:text-amber-900">
+                  Manage GitHub OAuth
+                </Link>
+              </div>
+            ) : filteredRemoteRepos.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                {remoteRepos.length === 0
+                  ? 'No remote repositories loaded. Link GitHub in Settings or enter owner/repo below.'
+                  : 'No GitHub repositories match your filter.'}
+              </p>
+            ) : (
+              <div className="max-h-44 overflow-y-auto divide-y divide-slate-200/80 rounded-lg border border-slate-200 bg-white">
+                {filteredRemoteRepos.map((item) => {
+                  const isPrivate = Boolean(item.isPrivate ?? item.private);
+                  const isSelected = form.fullName.trim().toLowerCase() === item.fullName?.toLowerCase();
+                  return (
+                    <div
+                      key={item.githubId || item.fullName}
+                      className={`px-3 py-2 flex items-center justify-between gap-3 ${
+                        isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-900 truncate">{item.fullName}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              isPrivate ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {isPrivate ? 'Private' : 'Public'}
+                          </span>
+                          {item.primaryLanguage && (
+                            <span className="text-[10px] text-indigo-600 font-medium">{item.primaryLanguage}</span>
+                          )}
+                          {item.alreadyImported && (
+                            <span className="text-[10px] text-emerald-700 font-semibold">Already Connected</span>
+                          )}
+                        </div>
+                        {item.description && (
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">{item.description}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={item.alreadyImported}
+                        onClick={() => handleSelectRemoteRepo(item)}
+                        className="px-2.5 py-1 rounded-md text-xs font-semibold border border-indigo-200 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      >
+                        {isSelected ? 'Selected' : 'Select'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {formError && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Project *</label>
             <select
@@ -378,6 +651,7 @@ export default function RepositoriesPage() {
                   const fn = e.target.value;
                   const slashIdx = fn.indexOf('/');
                   const derivedName = slashIdx >= 0 ? fn.slice(slashIdx + 1) : fn;
+                  setFormError('');
                   setForm((prev) => ({
                     ...prev,
                     fullName: fn,
@@ -438,6 +712,17 @@ export default function RepositoriesPage() {
               />
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700 pt-1">
+            <input
+              type="checkbox"
+              checked={syncImmediately}
+              onChange={(e) => setSyncImmediately(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            Synchronize commits, branches, PRs, and issues immediately after connecting
+          </label>
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setConnectModal(false)} className="px-4 py-2 text-xs font-semibold text-slate-600">
               Cancel
@@ -453,118 +738,85 @@ export default function RepositoriesPage() {
         </form>
       </Modal>
 
-      {/* Import from GitHub Modal */}
+      {/* Edit Repository Modal */}
       <Modal
-        open={importModal}
-        onClose={() => setImportModal(false)}
-        title="Import Repository from GitHub"
-        subtitle="Browse your GitHub repositories or search public repositories via the backend GitHub integration."
-        maxWidth="max-w-2xl"
+        open={Boolean(editRepo)}
+        onClose={() => setEditRepo(null)}
+        title="Edit Repository Settings"
+        subtitle={editRepo?.fullName}
       >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <form onSubmit={handleEditSave} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Display Name *</label>
+            <input
+              type="text"
+              value={editForm.name}
+              onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Repository URL *</label>
+            <input
+              type="url"
+              value={editForm.repoUrl}
+              onChange={(e) => setEditForm({ ...editForm, repoUrl: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              required
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Target DevPulse Project *</label>
-              <select
-                value={importProjectId}
-                onChange={(e) => setImportProjectId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-              >
-                <option value="">Select project...</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.projectKey} — {p.name}
-                  </option>
-                ))}
-              </select>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Default Branch</label>
+              <input
+                type="text"
+                value={editForm.defaultBranch}
+                onChange={(e) => setEditForm({ ...editForm, defaultBranch: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Search GitHub</label>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={remoteQuery}
-                  onChange={(e) => setRemoteQuery(e.target.value)}
-                  placeholder="e.g. spring-boot or org/repo"
-                  className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                />
-                <button
-                  type="button"
-                  onClick={() => loadRemoteRepos(1, remoteQuery)}
-                  className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
-                >
-                  Search
-                </button>
-              </div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Language</label>
+              <input
+                type="text"
+                value={editForm.primaryLanguage}
+                onChange={(e) => setEditForm({ ...editForm, primaryLanguage: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
             </div>
           </div>
-
-          {remoteData.rateLimit && (
-            <div className="text-[11px] text-slate-500 flex items-center justify-between bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200/70">
-              <span>
-                GitHub API Rate Limit: <strong>{remoteData.rateLimit.remaining}</strong> / {remoteData.rateLimit.limit} remaining
-              </span>
-              <span>Page {remotePage}</span>
-            </div>
-          )}
-
-          {loadingRemote ? (
-            <SectionLoader label="Fetching repositories from GitHub..." />
-          ) : (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {remoteData.items.length === 0 ? (
-                <EmptyState title="No GitHub repositories found" description="Try another search query or link GitHub OAuth in Settings." />
-              ) : (
-                remoteData.items.map((item) => (
-                  <div key={item.githubId} className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-900 truncate">{item.fullName}</span>
-                        {item.primaryLanguage && <Badge variant="neutral">{item.primaryLanguage}</Badge>}
-                        <a href={item.htmlUrl} target="_blank" rel="noreferrer" className="text-slate-400 hover:text-slate-700">
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-                      {item.description && <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">{item.description}</p>}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={item.alreadyImported || importingFullName === item.fullName}
-                      onClick={() => handleImportGitHubRepo(item.fullName)}
-                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:bg-slate-100 disabled:text-slate-500"
-                    >
-                      {importingFullName === item.fullName ? (
-                        <Spinner size="sm" className="text-white" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      {item.alreadyImported ? 'Imported' : importingFullName === item.fullName ? 'Importing...' : 'Import & Sync'}
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between pt-1">
-            <button
-              type="button"
-              disabled={remotePage <= 1 || loadingRemote}
-              onClick={() => loadRemoteRepos(remotePage - 1, remoteQuery)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium disabled:opacity-40"
-            >
-              Previous Page
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+            <textarea
+              rows={2}
+              value={editForm.description}
+              onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={editForm.autoSyncEnabled}
+              onChange={(e) => setEditForm({ ...editForm, autoSyncEnabled: e.target.checked })}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            Enable automatic scheduled synchronization
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditRepo(null)} className="px-4 py-2 text-xs font-semibold text-slate-600">
+              Cancel
             </button>
             <button
-              type="button"
-              disabled={!remoteData.hasNextPage || loadingRemote}
-              onClick={() => loadRemoteRepos(remotePage + 1, remoteQuery)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium disabled:opacity-40"
+              type="submit"
+              disabled={editSaving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-60"
             >
-              Next Page
+              {editSaving ? 'Saving...' : 'Save Changes'}
             </button>
           </div>
-        </div>
+        </form>
       </Modal>
     </div>
   );

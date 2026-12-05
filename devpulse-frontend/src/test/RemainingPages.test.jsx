@@ -22,7 +22,7 @@ vi.mock('../api/services', async () => {
       captureHealthSnapshot: vi.fn(),
       getMembers: vi.fn(),
     },
-    repositoryApi: { list: vi.fn(), create: vi.fn(), sync: vi.fn(), remove: vi.fn() },
+    repositoryApi: { list: vi.fn(), create: vi.fn(), update: vi.fn(), sync: vi.fn(), remove: vi.fn() },
     issueApi: { list: vi.fn() },
     taskApi: { list: vi.fn(), create: vi.fn(), updateStatus: vi.fn(), assign: vi.fn(), updateDeadline: vi.fn(), remove: vi.fn() },
     githubApi: { getStatus: vi.fn(), getAuthorizeUrl: vi.fn(), completeCallback: vi.fn(), disconnect: vi.fn(), listRemoteRepos: vi.fn(), importRepo: vi.fn() },
@@ -266,92 +266,6 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
     expect(screen.queryByText(/sensitive-state-xyz/)).not.toBeInTheDocument();
   });
 
-  it('refreshes local and remote repositories when import sync fails', async () => {
-    const user = userEvent.setup();
-    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
-    repositoryApi.list
-      .mockResolvedValueOnce({ content: [], page: 0, totalPages: 0, totalElements: 0 })
-      .mockResolvedValueOnce({
-        content: [
-          {
-            id: 15,
-            projectId: 1,
-            projectKey: 'DPC',
-            fullName: 'devpulse-org/private-api',
-            starsCount: 0,
-            forksCount: 0,
-            syncStatus: 'FAILED',
-            syncError: 'GitHub API rate limit exceeded.',
-          },
-        ],
-        page: 0,
-        totalPages: 1,
-        totalElements: 1,
-      });
-
-    githubApi.listRemoteRepos
-      .mockResolvedValueOnce({
-        items: [
-          {
-            githubId: 501,
-            name: 'private-api',
-            fullName: 'devpulse-org/private-api',
-            htmlUrl: 'https://github.com/devpulse-org/private-api',
-            alreadyImported: false,
-          },
-        ],
-        hasNextPage: false,
-        rateLimit: null,
-      })
-      .mockResolvedValueOnce({
-        items: [
-          {
-            githubId: 501,
-            name: 'private-api',
-            fullName: 'devpulse-org/private-api',
-            htmlUrl: 'https://github.com/devpulse-org/private-api',
-            alreadyImported: true,
-          },
-        ],
-        hasNextPage: false,
-        rateLimit: null,
-      });
-
-    githubApi.importRepo.mockRejectedValue({
-      response: { status: 502, data: { message: 'GitHub API rate limit exceeded.' } },
-    });
-
-    render(
-      <ToastProvider>
-        <AuthProvider>
-          <MemoryRouter>
-            <RepositoriesPage />
-          </MemoryRouter>
-        </AuthProvider>
-      </ToastProvider>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /import from github/i })).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: /import from github/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /import & sync/i })).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: /import & sync/i }));
-
-    await waitFor(() => {
-      expect(githubApi.importRepo).toHaveBeenCalledTimes(1);
-      expect(repositoryApi.list).toHaveBeenCalledTimes(2);
-      expect(githubApi.listRemoteRepos).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole('button', { name: /imported/i })).toBeDisabled();
-      expect(screen.getAllByText('FAILED').length).toBeGreaterThanOrEqual(2);
-      expect(screen.getByTitle('GitHub API rate limit exceeded.')).toBeInTheDocument();
-    });
-  });
-
   it('autofills complete Display Name from owner/repo and preserves manual overrides', async () => {
     const user = userEvent.setup();
     projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
@@ -384,5 +298,252 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
     await user.type(fullNameInput, 'spring-projects/spring-boot');
 
     expect(displayNameInput).toHaveValue('Custom PetClinic');
+  });
+
+  it('connects a repository using Connect Repository workflow and does not render duplicate Import from GitHub button', async () => {
+    const user = userEvent.setup();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
+    repositoryApi.list
+      .mockResolvedValueOnce({ content: [], page: 0, totalPages: 0, totalElements: 0 })
+      .mockResolvedValueOnce({
+        content: [
+          {
+            id: 21,
+            projectId: 1,
+            projectKey: 'DPC',
+            fullName: 'kumari-soni-28/devpulse',
+            starsCount: 0,
+            forksCount: 0,
+            syncStatus: 'PENDING',
+          },
+        ],
+        page: 0,
+        totalPages: 1,
+        totalElements: 1,
+      });
+    repositoryApi.create.mockResolvedValue({
+      id: 21,
+      projectId: 1,
+      projectKey: 'DPC',
+      fullName: 'kumari-soni-28/devpulse',
+      syncStatus: 'PENDING',
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /connect repository/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /import from github/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /connect repository/i }));
+    await user.type(screen.getByPlaceholderText('spring-projects/spring-petclinic'), 'kumari-soni-28/devpulse');
+    await user.click(screen.getByRole('button', { name: /^connect$/i }));
+
+    await waitFor(() => {
+      expect(repositoryApi.create).toHaveBeenCalledWith({
+        projectId: 1,
+        name: 'devpulse',
+        fullName: 'kumari-soni-28/devpulse',
+        repoUrl: 'https://github.com/kumari-soni-28/devpulse',
+        defaultBranch: 'main',
+        primaryLanguage: '',
+        description: '',
+        provider: 'GITHUB',
+      });
+      expect(screen.getByText('kumari-soni-28/devpulse')).toBeInTheDocument();
+    });
+  });
+
+  it('rejects bare GitHub username and auto-populates fields from GitHub picker in Connect Repository modal', async () => {
+    const user = userEvent.setup();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
+    repositoryApi.list.mockResolvedValue({ content: [], page: 0, totalPages: 0, totalElements: 0 });
+    githubApi.listRemoteRepos.mockResolvedValue({
+      items: [
+        {
+          githubId: 901,
+          name: 'devpulse-private',
+          fullName: 'kumari-soni-28/devpulse-private',
+          ownerLogin: 'kumari-soni-28',
+          htmlUrl: 'https://github.com/kumari-soni-28/devpulse-private',
+          defaultBranch: 'main',
+          primaryLanguage: 'Java',
+          description: 'Private engineering platform',
+          isPrivate: true,
+          alreadyImported: false,
+        },
+      ],
+      rateLimit: { limit: 5000, remaining: 4990 },
+    });
+    repositoryApi.create.mockResolvedValue({
+      id: 35,
+      projectId: 1,
+      projectKey: 'DPC',
+      fullName: 'kumari-soni-28/devpulse-private',
+      isPrivate: true,
+      syncStatus: 'PENDING',
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /connect repository/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /connect repository/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('kumari-soni-28/devpulse-private')).toBeInTheDocument();
+      expect(screen.getByText('Private')).toBeInTheDocument();
+    });
+
+    // Attempting to submit bare username should be blocked client-side
+    const fullNameInput = screen.getByPlaceholderText('spring-projects/spring-petclinic');
+    await user.type(fullNameInput, 'kumari-soni-28');
+    await user.type(screen.getByPlaceholderText('https://github.com/spring-projects/spring-petclinic'), 'https://github.com/kumari-soni-28');
+    await user.click(screen.getByRole('button', { name: /^connect$/i }));
+
+    expect(
+      screen.getByText(/Full name must follow owner\/repository format/i)
+    ).toBeInTheDocument();
+    expect(repositoryApi.create).not.toHaveBeenCalled();
+
+    // Selecting from remote GitHub list auto-populates valid owner/repo and submits cleanly
+    await user.click(screen.getByRole('button', { name: /^select$/i }));
+    expect(fullNameInput).toHaveValue('kumari-soni-28/devpulse-private');
+
+    await user.click(screen.getByRole('button', { name: /^connect$/i }));
+    await waitFor(() => {
+      expect(repositoryApi.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: 1,
+          fullName: 'kumari-soni-28/devpulse-private',
+          name: 'devpulse-private',
+          primaryLanguage: 'Java',
+          description: 'Private engineering platform',
+          isPrivate: true,
+        })
+      );
+    });
+  });
+
+  it('shows Retry action for FAILED sync rows and updates autoSyncEnabled in Edit modal', async () => {
+    const user = userEvent.setup();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DPC', name: 'DevPulse Core' }] });
+    repositoryApi.list.mockResolvedValue({
+      content: [
+        {
+          id: 42,
+          projectId: 1,
+          projectKey: 'DPC',
+          name: 'failing-repo',
+          fullName: 'acme/failing-repo',
+          repoUrl: 'https://github.com/acme/failing-repo',
+          defaultBranch: 'main',
+          primaryLanguage: 'TypeScript',
+          starsCount: 4,
+          forksCount: 1,
+          isPrivate: false,
+          autoSyncEnabled: true,
+          branchesCount: 2,
+          syncStatus: 'FAILED',
+          syncError: 'GitHub OAuth token expired',
+          lastSyncedAt: new Date().toISOString(),
+        },
+      ],
+      page: 0,
+      totalPages: 1,
+      totalElements: 1,
+    });
+    repositoryApi.update.mockResolvedValue({ id: 42, autoSyncEnabled: false });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('acme/failing-repo')).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('button', { name: /^retry$/i })).toBeInTheDocument();
+    expect(screen.getByText('GitHub OAuth token expired')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit acme/failing-repo' }));
+    const autoSyncCheckbox = screen.getByLabelText(/Enable automatic scheduled synchronization/i);
+    expect(autoSyncCheckbox).toBeChecked();
+
+    await user.click(autoSyncCheckbox);
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() => {
+      expect(repositoryApi.update).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({
+          name: 'failing-repo',
+          autoSyncEnabled: false,
+        })
+      );
+    });
+  });
+
+  it('refreshes profile and notifies layout when disconnecting GitHub in SettingsPage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const eventSpy = vi.fn();
+    window.addEventListener('devpulse:github-status-changed', eventSpy);
+
+    githubApi.getStatus.mockResolvedValue({
+      connected: true,
+      oauthConfigured: true,
+      githubLogin: 'alice-gh',
+      scopes: 'read:user,repo',
+    });
+    githubApi.disconnect.mockResolvedValue({});
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <SettingsPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('@alice-gh')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /disconnect/i }));
+
+    await waitFor(() => {
+      expect(githubApi.disconnect).toHaveBeenCalled();
+      expect(eventSpy).toHaveBeenCalled();
+    });
+
+    window.removeEventListener('devpulse:github-status-changed', eventSpy);
   });
 });

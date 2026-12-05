@@ -80,6 +80,7 @@ export default function SettingsPage() {
         .completeCallback({ code, state })
         .then(async (res) => {
           setGhStatus(res);
+          window.dispatchEvent(new Event('devpulse:github-status-changed'));
           await refreshProfile();
           toast.success(`Connected GitHub account @${res.githubLogin}`);
         })
@@ -127,6 +128,8 @@ export default function SettingsPage() {
     try {
       await githubApi.disconnect();
       toast.success('GitHub account disconnected');
+      window.dispatchEvent(new Event('devpulse:github-status-changed'));
+      await refreshProfile();
       loadGitHubStatus();
     } catch (err) {
       toast.error(getErrorMessage(err));

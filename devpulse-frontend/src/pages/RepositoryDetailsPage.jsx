@@ -8,6 +8,8 @@ import {
   GitCommit,
   GitFork,
   GitPullRequest,
+  Globe,
+  Lock,
   RefreshCw,
   Star,
   Users,
@@ -91,6 +93,10 @@ export default function RepositoryDetailsPage() {
   if (!details) return null;
 
   const { repository, contributors } = details;
+  const branches = (repository.branchesSummary || '')
+    .split(',')
+    .map((b) => b.trim())
+    .filter(Boolean);
 
   return (
     <div className="space-y-6">
@@ -102,7 +108,18 @@ export default function RepositoryDetailsPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-xl font-bold text-slate-900">{repository.fullName}</h2>
             <Badge value={repository.syncStatus} />
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                repository.isPrivate ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {repository.isPrivate ? <Lock className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
+              {repository.isPrivate ? 'Private' : 'Public'}
+            </span>
             {repository.primaryLanguage && <Badge variant="indigo">{repository.primaryLanguage}</Badge>}
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-medium">
+              {repository.autoSyncEnabled === false ? 'Manual Sync' : 'Auto-Sync On'}
+            </span>
             <a
               href={repository.repoUrl}
               target="_blank"
@@ -121,6 +138,9 @@ export default function RepositoryDetailsPage() {
               Default branch: <code className="font-mono text-slate-800">{repository.defaultBranch}</code>
             </span>
             <span className="inline-flex items-center gap-1">
+              <GitBranch className="h-3.5 w-3.5 text-indigo-500" /> {repository.branchesCount || branches.length || 0} branches
+            </span>
+            <span className="inline-flex items-center gap-1">
               <Star className="h-3.5 w-3.5 text-amber-500" /> {repository.starsCount} stars
             </span>
             <span className="inline-flex items-center gap-1">
@@ -128,16 +148,31 @@ export default function RepositoryDetailsPage() {
             </span>
             <span>Last sync: {formatRelativeTime(repository.lastSyncedAt)}</span>
           </div>
+          {branches.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="text-[11px] font-medium text-slate-500">Synced branches:</span>
+              {branches.map((branch) => (
+                <code
+                  key={branch}
+                  className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[11px]"
+                >
+                  {branch}
+                </code>
+              ))}
+            </div>
+          )}
         </div>
 
         <button
           type="button"
           disabled={syncing}
           onClick={handleSync}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm disabled:opacity-60 shrink-0"
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold shadow-sm disabled:opacity-60 shrink-0 ${
+            repository.syncStatus === 'FAILED' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700'
+          }`}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          {syncing ? 'Syncing with GitHub...' : 'Sync Now'}
+          {syncing ? 'Syncing with GitHub...' : repository.syncStatus === 'FAILED' ? 'Retry Sync' : 'Sync Now'}
         </button>
       </div>
 
