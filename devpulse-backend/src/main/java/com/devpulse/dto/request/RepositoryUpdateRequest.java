@@ -18,6 +18,17 @@ public record RepositoryUpdateRequest(
     @Size(max = 500)
     String description,
 
-    Boolean isPrivate
+    Boolean isPrivate,
+
+    Boolean autoSyncEnabled
 ) {
+    public RepositoryUpdateRequest(
+            String name,
+            String defaultBranch,
+            String primaryLanguage,
+            String description,
+            Boolean isPrivate
+    ) {
+        this(name, defaultBranch, primaryLanguage, description, isPrivate, null);
+    }
 }

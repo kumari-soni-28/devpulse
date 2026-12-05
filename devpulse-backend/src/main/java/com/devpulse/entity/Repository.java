@@ -65,6 +65,12 @@ public class Repository extends BaseEntity {
     @Column(name = "open_issues_count", nullable = false)
     private int openIssuesCount = 0;
 
+    @Column(name = "branches_count", nullable = false)
+    private int branchesCount = 0;
+
+    @Column(name = "branches_summary", length = 1000)
+    private String branchesSummary;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "sync_status", nullable = false, length = 30)
     private SyncStatus syncStatus = SyncStatus.PENDING;
@@ -248,5 +254,21 @@ public class Repository extends BaseEntity {
 
     public void setAutoSyncEnabled(boolean autoSyncEnabled) {
         this.autoSyncEnabled = autoSyncEnabled;
+    }
+
+    public int getBranchesCount() {
+        return branchesCount;
+    }
+
+    public void setBranchesCount(int branchesCount) {
+        this.branchesCount = branchesCount;
+    }
+
+    public String getBranchesSummary() {
+        return branchesSummary;
+    }
+
+    public void setBranchesSummary(String branchesSummary) {
+        this.branchesSummary = branchesSummary;
     }
 }

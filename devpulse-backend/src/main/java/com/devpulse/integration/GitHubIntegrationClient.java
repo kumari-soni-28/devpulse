@@ -7,6 +7,8 @@ import com.devpulse.entity.enums.PullRequestState;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.ExternalIntegrationException;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -19,6 +21,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriUtils;
 
+import javax.net.ssl.SSLException;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +37,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class GitHubIntegrationClient {
 
+    private static final Logger log = LoggerFactory.getLogger(GitHubIntegrationClient.class);
     private static final String ANONYMOUS_SCOPE = "anon";
+    private static final int MAX_COMMIT_DETAIL_FETCHES = 15;
+    private static final int MAX_PR_DETAIL_FETCHES = 15;
+    private static final int MIN_RATE_LIMIT_RESERVE = 5;
 
     private final RestClient apiRestClient;
     private final RestClient oauthRestClient;
@@ -68,6 +75,7 @@ public class GitHubIntegrationClient {
             }
 
             int maxPages = Math.max(1, appProperties.getGithub().getMaxSyncPages());
+            List<String> branchNames = fetchBranches(fullName, effectiveToken);
             List<GitHubSyncSnapshot.GitHubCommitData> commits = fetchCommitsPaginated(fullName, effectiveToken, maxPages);
             List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests = fetchPullRequestsPaginated(fullName, effectiveToken, maxPages);
             List<GitHubSyncSnapshot.GitHubIssueData> issues = fetchIssuesPaginated(fullName, effectiveToken, maxPages);
@@ -81,6 +89,8 @@ public class GitHubIntegrationClient {
                 repoNode.path("stargazers_count").asInt(0),
                 repoNode.path("forks_count").asInt(0),
                 repoNode.path("open_issues_count").asInt(0),
+                branchNames.size(),
+                branchNames,
                 commits,
                 pullRequests,
                 issues,
@@ -214,8 +224,24 @@ public class GitHubIntegrationClient {
         return rateLimitsByScope.get(scopeKey(effectiveToken));
     }
 
+    private List<String> fetchBranches(String fullName, String token) {
+        List<String> names = new ArrayList<>();
+        ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/branches?per_page=30", token);
+        JsonNode node = entity.getBody();
+        if (node != null && node.isArray()) {
+            for (JsonNode branch : node) {
+                String branchName = nullableText(branch.path("name"));
+                if (StringUtils.hasText(branchName)) {
+                    names.add(branchName);
+                }
+            }
+        }
+        return names;
+    }
+
     private List<GitHubSyncSnapshot.GitHubCommitData> fetchCommitsPaginated(String fullName, String token, int maxPages) {
         List<GitHubSyncSnapshot.GitHubCommitData> commits = new ArrayList<>();
+        int detailFetches = 0;
         for (int page = 1; page <= maxPages; page++) {
             ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/commits?per_page=30&page=" + page, token);
             JsonNode node = entity.getBody();
@@ -232,13 +258,31 @@ public class GitHubIntegrationClient {
                 String committedAtStr = authorInfo.path("date").asText(null);
                 Instant committedAt = committedAtStr != null ? Instant.parse(committedAtStr) : Instant.now();
 
+                int additions = item.path("stats").path("additions").asInt(0);
+                int deletions = item.path("stats").path("deletions").asInt(0);
+                int changedFiles = item.path("files").isArray() ? item.path("files").size() : 0;
+
+                if (item.path("stats").isMissingNode() && detailFetches < MAX_COMMIT_DETAIL_FETCHES && hasHealthyRateLimit(token)) {
+                    detailFetches++;
+                    JsonNode detail = safeGetDetailJson("/repos/" + fullName + "/commits/" + sha, token);
+                    if (detail != null) {
+                        additions = detail.path("stats").path("additions").asInt(0);
+                        deletions = detail.path("stats").path("deletions").asInt(0);
+                        JsonNode filesNode = detail.path("files");
+                        changedFiles = filesNode.isArray() ? filesNode.size() : 0;
+                    }
+                }
+
                 commits.add(new GitHubSyncSnapshot.GitHubCommitData(
                     sha,
                     truncate(commitInfo.path("message").asText("No commit message"), 3900),
                     truncate(authorInfo.path("name").asText("Unknown"), 120),
                     authorInfo.path("email").asText(null),
                     nullableText(item.path("author").path("login")),
-                    committedAt
+                    committedAt,
+                    additions,
+                    deletions,
+                    changedFiles
                 ));
             }
             if (!hasNextPage(entity.getHeaders())) {
@@ -250,6 +294,7 @@ public class GitHubIntegrationClient {
 
     private List<GitHubSyncSnapshot.GitHubPullRequestData> fetchPullRequestsPaginated(String fullName, String token, int maxPages) {
         List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests = new ArrayList<>();
+        int detailFetches = 0;
         for (int page = 1; page <= maxPages; page++) {
             ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/pulls?state=all&per_page=30&page=" + page, token);
             JsonNode node = entity.getBody();
@@ -277,6 +322,20 @@ public class GitHubIntegrationClient {
                     state = PullRequestState.OPEN;
                 }
 
+                int additions = pr.path("additions").asInt(0);
+                int deletions = pr.path("deletions").asInt(0);
+                int reviewComments = pr.path("review_comments").asInt(0) + pr.path("comments").asInt(0);
+
+                if (pr.path("additions").isMissingNode() && detailFetches < MAX_PR_DETAIL_FETCHES && hasHealthyRateLimit(token)) {
+                    detailFetches++;
+                    JsonNode detail = safeGetDetailJson("/repos/" + fullName + "/pulls/" + number, token);
+                    if (detail != null) {
+                        additions = detail.path("additions").asInt(0);
+                        deletions = detail.path("deletions").asInt(0);
+                        reviewComments = detail.path("review_comments").asInt(0) + detail.path("comments").asInt(0);
+                    }
+                }
+
                 pullRequests.add(new GitHubSyncSnapshot.GitHubPullRequestData(
                     number,
                     truncate(pr.path("title").asText("Untitled PR"), 255),
@@ -286,7 +345,11 @@ public class GitHubIntegrationClient {
                     truncate(pr.path("base").path("ref").asText("main"), 120),
                     nullableText(pr.path("user").path("login")),
                     parseNullableInstant(mergedAtStr),
-                    parseNullableInstant(closedAtStr)
+                    parseNullableInstant(closedAtStr),
+                    parseNullableInstant(pr.path("created_at").asText(null)),
+                    additions,
+                    deletions,
+                    reviewComments
                 ));
             }
             if (!hasNextPage(entity.getHeaders())) {
@@ -294,6 +357,20 @@ public class GitHubIntegrationClient {
             }
         }
         return pullRequests;
+    }
+
+    private boolean hasHealthyRateLimit(String token) {
+        GitHubSyncSnapshot.GitHubRateLimitInfo info = rateLimitsByScope.get(scopeKey(token));
+        return info == null || info.remaining() > MIN_RATE_LIMIT_RESERVE;
+    }
+
+    private JsonNode safeGetDetailJson(String uri, String token) {
+        try {
+            return getJson(uri, token);
+        } catch (ExternalIntegrationException | RestClientException ex) {
+            log.debug("Skipping optional GitHub detail enrichment for {}: {}", uri, ex.getMessage());
+            return null;
+        }
     }
 
     private List<GitHubSyncSnapshot.GitHubIssueData> fetchIssuesPaginated(String fullName, String token, int maxPages) {
@@ -403,13 +480,34 @@ public class GitHubIntegrationClient {
     }
 
     private ExternalIntegrationException translateTransportException(String context, RestClientException ex) {
+        Throwable root = ex;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        log.warn("{}: {} ({})", context, root.getClass().getSimpleName(), isTimeoutException(ex) ? "timeout" : "transport");
         if (isTimeoutException(ex)) {
             return new ExternalIntegrationException(context + ": request timed out while waiting for GitHub.", ex);
+        }
+        if (hasSslCause(ex)) {
+            return new ExternalIntegrationException(
+                context + ": GitHub TLS certificate validation failed. Check Java truststore or HTTPS proxy.", ex
+            );
         }
         if (ex instanceof ResourceAccessException) {
             return new ExternalIntegrationException(context + ": unable to connect to GitHub.", ex);
         }
         return new ExternalIntegrationException(context + ".", ex);
+    }
+
+    private boolean hasSslCause(Throwable ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof SSLException) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private boolean isTimeoutException(Throwable ex) {

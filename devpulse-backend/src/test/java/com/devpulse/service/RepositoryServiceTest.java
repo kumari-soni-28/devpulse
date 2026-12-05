@@ -3,7 +3,9 @@ package com.devpulse.service;
 import com.devpulse.dto.request.RepositoryRequest;
 import com.devpulse.dto.request.RepositoryUpdateRequest;
 import com.devpulse.dto.response.RepositoryResponse;
+import com.devpulse.entity.Commit;
 import com.devpulse.entity.Project;
+import com.devpulse.entity.PullRequest;
 import com.devpulse.entity.Repository;
 import com.devpulse.entity.Role;
 import com.devpulse.entity.User;
@@ -191,12 +193,15 @@ class RepositoryServiceTest {
             42,
             7,
             3,
+            2,
+            List.of("main", "develop"),
             List.of(new GitHubSyncSnapshot.GitHubCommitData(
-                "abc123def", "feat: add jwt auth", "Alice", "alice@devpulse.io", "alice-gh", Instant.now()
+                "abc123def", "feat: add jwt auth", "Alice", "alice@devpulse.io", "alice-gh", Instant.now(), 135, 24, 4
             )),
             List.of(new GitHubSyncSnapshot.GitHubPullRequestData(
                 12, "Add Security Config", "Implements JWT filter", PullRequestState.MERGED,
-                "feat/jwt", "main", "alice-gh", Instant.now(), Instant.now()
+                "feat/jwt", "main", "alice-gh", Instant.now(), Instant.now(), Instant.now().minusSeconds(7200),
+                210, 45, 6
             )),
             List.of(new GitHubSyncSnapshot.GitHubIssueData(
                 5, "Fix NPE on startup", "Stack trace", IssueStatus.OPEN,
@@ -209,11 +214,15 @@ class RepositoryServiceTest {
         when(repositoryEntityRepository.save(any(Repository.class))).thenAnswer(inv -> inv.getArgument(0));
         when(gitHubConnectionRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(gitHubIntegrationClient.fetchRepositorySnapshot(eq("devpulse-org/devpulse-api"), isNull())).thenReturn(snapshot);
+        when(commitRepository.findByRepositoryIdAndCommitSha(77L, "abc123def")).thenReturn(Optional.empty());
         when(commitRepository.existsByRepositoryIdAndCommitSha(77L, "abc123def")).thenReturn(false);
         when(pullRequestRepository.findByRepositoryIdAndPrNumber(77L, 12)).thenReturn(Optional.empty());
         when(issueRepository.findByRepositoryIdAndExternalIssueNumber(77L, 5)).thenReturn(Optional.empty());
         when(userRepository.findByGithubUsernameIgnoreCase("alice-gh")).thenReturn(Optional.of(actor));
         when(userService.findUserOrThrow(1L)).thenReturn(actor);
+
+        org.mockito.ArgumentCaptor<Commit> commitCaptor = org.mockito.ArgumentCaptor.forClass(Commit.class);
+        org.mockito.ArgumentCaptor<PullRequest> prCaptor = org.mockito.ArgumentCaptor.forClass(PullRequest.class);
 
         RepositoryResponse synced = repositoryService.syncRepository(77L);
 
@@ -221,9 +230,16 @@ class RepositoryServiceTest {
         assertEquals(42, synced.starsCount());
         assertEquals("devpulse-org", synced.githubOwner());
         assertNotNull(synced.lastSyncedAt());
-        verify(commitRepository).save(any());
-        verify(pullRequestRepository).save(any());
+        verify(commitRepository).save(commitCaptor.capture());
+        verify(pullRequestRepository).save(prCaptor.capture());
         verify(issueRepository).save(any());
+
+        assertEquals(135, commitCaptor.getValue().getAdditions());
+        assertEquals(24, commitCaptor.getValue().getDeletions());
+        assertEquals(4, commitCaptor.getValue().getChangedFiles());
+        assertEquals(210, prCaptor.getValue().getAdditions());
+        assertEquals(45, prCaptor.getValue().getDeletions());
+        assertEquals(6, prCaptor.getValue().getReviewCommentsCount());
     }
 
     @Test
@@ -326,5 +342,19 @@ class RepositoryServiceTest {
         verify(gitHubConnectionRepository, never()).findByUserId(99L);
         assertEquals(SyncStatus.SYNCED, repo.getSyncStatus());
         assertNull(repo.getSyncError());
+    }
+
+    @Test
+    void addRepository_ShouldRejectBareUsernameWithoutRepositorySegment() {
+        RepositoryRequest badRequest = new RepositoryRequest(
+            10L, "kumari-soni-28", "kumari-soni-28",
+            GitProvider.GITHUB, "https://github.com/kumari-soni-28",
+            "main", "Java", null, false
+        );
+        when(projectService.findProjectOrThrow(10L)).thenReturn(project);
+
+        assertThrows(com.devpulse.exception.BadRequestException.class,
+            () -> repositoryService.addRepository(badRequest));
+        verify(projectService).verifyProjectManagementAccess(project);
     }
 }

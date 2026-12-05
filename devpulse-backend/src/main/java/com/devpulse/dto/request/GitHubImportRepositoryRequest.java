@@ -9,7 +9,10 @@ public record GitHubImportRepositoryRequest(
     Long projectId,
 
     @NotBlank(message = "Repository full name (owner/repo) is required")
-    @Pattern(regexp = "^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", message = "Full name must follow owner/repository format")
+    @Pattern(
+        regexp = "^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+        message = "Full name must follow owner/repository format (e.g. kumari-soni-28/devpulse)"
+    )
     String fullName,
 
     Boolean syncImmediately

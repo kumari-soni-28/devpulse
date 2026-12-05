@@ -132,22 +132,47 @@ class GitHubIntegrationClientTest {
                 {"owner":{"login":"org"},"default_branch":"main","language":"Java","description":"API","private":false,"stargazers_count":9,"forks_count":2,"open_issues_count":1}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
+        server.expect(requestTo("https://api.github.test/repos/org/api/branches?per_page=30"))
+            .andRespond(withSuccess("""
+                [{"name":"main"},{"name":"develop"}]
+                """, MediaType.APPLICATION_JSON).headers(lastHeaders));
+
         server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=30&page=1"))
             .andRespond(withSuccess("""
                 [{"sha":"sha1","commit":{"message":"init","author":{"name":"Alice","email":"a@dev.io","date":"2026-11-01T10:00:00Z"}},"author":{"login":"alice"}}]
                 """, MediaType.APPLICATION_JSON).headers(page1Link));
+
+        server.expect(requestTo("https://api.github.test/repos/org/api/commits/sha1"))
+            .andRespond(withSuccess("""
+                {"sha":"sha1","stats":{"additions":120,"deletions":30},"files":[{"filename":"A.java"},{"filename":"B.java"}]}
+                """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
         server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=30&page=2"))
             .andRespond(withSuccess("""
                 [{"sha":"sha2","commit":{"message":"feat","author":{"name":"Bob","email":"b@dev.io","date":"2026-11-02T10:00:00Z"}},"author":{"login":"bob"}}]
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
+        server.expect(requestTo("https://api.github.test/repos/org/api/commits/sha2"))
+            .andRespond(withSuccess("""
+                {"sha":"sha2","stats":{"additions":45,"deletions":10},"files":[{"filename":"C.java"}]}
+                """, MediaType.APPLICATION_JSON).headers(lastHeaders));
+
         server.expect(requestTo("https://api.github.test/repos/org/api/pulls?state=all&per_page=30&page=1"))
             .andRespond(withSuccess("""
                 [
-                  {"number":10,"title":"Merged PR","body":"body","state":"closed","merged_at":"2026-11-03T10:00:00Z","closed_at":"2026-11-03T10:00:00Z","draft":false,"head":{"ref":"feat"},"base":{"ref":"main"},"user":{"login":"alice"}},
-                  {"number":11,"title":"Draft PR","body":null,"state":"open","merged_at":null,"closed_at":null,"draft":true,"head":{"ref":"wip"},"base":{"ref":"main"},"user":{"login":"bob"}}
+                  {"number":10,"title":"Merged PR","body":"body","state":"closed","created_at":"2026-11-01T08:00:00Z","merged_at":"2026-11-03T10:00:00Z","closed_at":"2026-11-03T10:00:00Z","draft":false,"head":{"ref":"feat"},"base":{"ref":"main"},"user":{"login":"alice"}},
+                  {"number":11,"title":"Draft PR","body":null,"state":"open","created_at":"2026-11-02T09:00:00Z","merged_at":null,"closed_at":null,"draft":true,"head":{"ref":"wip"},"base":{"ref":"main"},"user":{"login":"bob"}}
                 ]
+                """, MediaType.APPLICATION_JSON).headers(lastHeaders));
+
+        server.expect(requestTo("https://api.github.test/repos/org/api/pulls/10"))
+            .andRespond(withSuccess("""
+                {"number":10,"additions":220,"deletions":40,"review_comments":5,"comments":2}
+                """, MediaType.APPLICATION_JSON).headers(lastHeaders));
+
+        server.expect(requestTo("https://api.github.test/repos/org/api/pulls/11"))
+            .andRespond(withSuccess("""
+                {"number":11,"additions":18,"deletions":4,"review_comments":1,"comments":0}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
         server.expect(requestTo("https://api.github.test/repos/org/api/issues?state=all&per_page=30&page=1"))
@@ -159,10 +184,24 @@ class GitHubIntegrationClientTest {
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
         GitHubSyncSnapshot snapshot = client.fetchRepositorySnapshot("org/api", "gh-token");
+        assertEquals(2, snapshot.branchesCount());
+        assertEquals(java.util.List.of("main", "develop"), snapshot.branchNames());
         assertEquals(2, snapshot.commits().size());
+        assertEquals(120, snapshot.commits().get(0).additions());
+        assertEquals(30, snapshot.commits().get(0).deletions());
+        assertEquals(2, snapshot.commits().get(0).changedFiles());
+        assertEquals(45, snapshot.commits().get(1).additions());
+        assertEquals(10, snapshot.commits().get(1).deletions());
+        assertEquals(1, snapshot.commits().get(1).changedFiles());
         assertEquals(2, snapshot.pullRequests().size());
+        assertNotNull(snapshot.pullRequests().get(0).githubCreatedAt());
         assertEquals(PullRequestState.MERGED, snapshot.pullRequests().get(0).state());
+        assertEquals(220, snapshot.pullRequests().get(0).additions());
+        assertEquals(40, snapshot.pullRequests().get(0).deletions());
+        assertEquals(7, snapshot.pullRequests().get(0).reviewCommentsCount());
         assertEquals(PullRequestState.DRAFT, snapshot.pullRequests().get(1).state());
+        assertEquals(18, snapshot.pullRequests().get(1).additions());
+        assertEquals(1, snapshot.pullRequests().get(1).reviewCommentsCount());
         assertEquals(1, snapshot.issues().size());
         assertEquals(42, snapshot.issues().get(0).number());
         assertEquals(IssueStatus.OPEN, snapshot.issues().get(0).status());

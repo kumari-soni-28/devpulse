@@ -20,6 +20,7 @@ public record PullRequestResponse(
     int reviewCommentsCount,
     Instant mergedAt,
     Instant closedAt,
+    Instant githubCreatedAt,
     Instant createdAt
 ) {
 }

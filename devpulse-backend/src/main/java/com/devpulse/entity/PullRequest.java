@@ -65,6 +65,9 @@ public class PullRequest extends BaseEntity {
     @Column(name = "closed_at")
     private Instant closedAt;
 
+    @Column(name = "github_created_at")
+    private Instant githubCreatedAt;
+
     public PullRequest() {
     }
 
@@ -178,5 +181,13 @@ public class PullRequest extends BaseEntity {
 
     public void setClosedAt(Instant closedAt) {
         this.closedAt = closedAt;
+    }
+
+    public Instant getGithubCreatedAt() {
+        return githubCreatedAt;
+    }
+
+    public void setGithubCreatedAt(Instant githubCreatedAt) {
+        this.githubCreatedAt = githubCreatedAt;
     }
 }

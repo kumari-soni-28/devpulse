@@ -33,6 +33,8 @@ public class RepositoryMapper {
             repository.getStarsCount(),
             repository.getForksCount(),
             repository.getOpenIssuesCount(),
+            repository.getBranchesCount(),
+            repository.getBranchesSummary(),
             repository.getSyncStatus(),
             repository.getSyncError(),
             repository.getLastSyncedAt(),
@@ -75,6 +77,7 @@ public class RepositoryMapper {
             pr.getReviewCommentsCount(),
             pr.getMergedAt(),
             pr.getClosedAt(),
+            pr.getGithubCreatedAt(),
             pr.getCreatedAt()
         );
     }

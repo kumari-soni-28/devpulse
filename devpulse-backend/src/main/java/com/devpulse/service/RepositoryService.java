@@ -5,6 +5,7 @@ import com.devpulse.dto.request.RepositoryUpdateRequest;
 import com.devpulse.dto.response.*;
 import com.devpulse.entity.*;
 import com.devpulse.entity.enums.*;
+import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.DuplicateResourceException;
 import com.devpulse.exception.ExternalIntegrationException;
 import com.devpulse.exception.ResourceNotFoundException;
@@ -30,9 +31,13 @@ import org.springframework.util.StringUtils;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @Service
 public class RepositoryService {
+
+    private static final Pattern FULL_NAME_PATTERN =
+        Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$");
 
     private final RepositoryEntityRepository repositoryEntityRepository;
     private final CommitRepository commitRepository;
@@ -111,8 +116,16 @@ public class RepositoryService {
     @Transactional
     public RepositoryResponse addRepository(RepositoryRequest request) {
         Project project = projectService.findProjectOrThrow(request.projectId());
+        projectService.verifyProjectManagementAccess(project);
+
         String normalizedUrl = request.repoUrl().trim();
         String normalizedFullName = request.fullName().trim();
+        if (!FULL_NAME_PATTERN.matcher(normalizedFullName).matches()) {
+            throw new BadRequestException("Repository full name must follow owner/repository format (e.g. kumari-soni-28/devpulse)");
+        }
+        if (!normalizedUrl.matches("^https?://.+/.+")) {
+            throw new BadRequestException("Repository URL must be a valid HTTP/HTTPS URL containing owner/repository");
+        }
 
         if (repositoryEntityRepository.existsByRepoUrlIgnoreCase(normalizedUrl)) {
             throw new DuplicateResourceException("Repository with URL '" + normalizedUrl + "' is already connected");
@@ -235,12 +248,16 @@ public class RepositoryService {
     @Transactional
     public RepositoryResponse updateRepository(Long id, RepositoryUpdateRequest request) {
         Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectManagementAccess(repo.getProject());
         repo.setName(request.name().trim());
         repo.setDefaultBranch(request.defaultBranch().trim());
         repo.setPrimaryLanguage(StringUtils.hasText(request.primaryLanguage()) ? request.primaryLanguage().trim() : null);
         repo.setDescription(request.description());
         if (request.isPrivate() != null) {
             repo.setPrivate(request.isPrivate());
+        }
+        if (request.autoSyncEnabled() != null) {
+            repo.setAutoSyncEnabled(request.autoSyncEnabled());
         }
 
         Repository updated = repositoryEntityRepository.save(repo);
@@ -254,6 +271,7 @@ public class RepositoryService {
     @Transactional
     public void removeRepository(Long id) {
         Repository repo = findRepositoryOrThrow(id);
+        projectService.verifyProjectManagementAccess(repo.getProject());
         Project project = repo.getProject();
         String fullName = repo.getFullName();
         repositoryEntityRepository.delete(repo);
@@ -313,6 +331,13 @@ public class RepositoryService {
                 repo.setStarsCount(snapshot.starsCount());
                 repo.setForksCount(snapshot.forksCount());
                 repo.setOpenIssuesCount(snapshot.openIssuesCount());
+                if (snapshot.branchNames() != null && !snapshot.branchNames().isEmpty()) {
+                    repo.setBranchesCount(Math.max(snapshot.branchesCount(), snapshot.branchNames().size()));
+                    String joined = String.join(", ", snapshot.branchNames());
+                    repo.setBranchesSummary(joined.length() <= 950 ? joined : joined.substring(0, 950));
+                } else {
+                    repo.setBranchesCount(snapshot.branchesCount());
+                }
 
                 int addedCommits = upsertCommits(repo, snapshot.commits());
                 int syncedPrs = upsertPullRequests(repo, snapshot.pullRequests());
@@ -405,6 +430,21 @@ public class RepositoryService {
     private int upsertCommits(Repository repo, List<GitHubSyncSnapshot.GitHubCommitData> commits) {
         int added = 0;
         for (GitHubSyncSnapshot.GitHubCommitData data : commits) {
+            Optional<Commit> existingOpt = commitRepository.findByRepositoryIdAndCommitSha(repo.getId(), data.sha());
+            if (existingOpt.isPresent()) {
+                Commit existing = existingOpt.get();
+                boolean needsStatsBackfill = existing.getAdditions() == 0
+                    && existing.getDeletions() == 0
+                    && existing.getChangedFiles() == 0
+                    && (data.additions() > 0 || data.deletions() > 0 || data.changedFiles() > 0);
+                if (needsStatsBackfill) {
+                    existing.setAdditions(data.additions());
+                    existing.setDeletions(data.deletions());
+                    existing.setChangedFiles(data.changedFiles());
+                    commitRepository.save(existing);
+                }
+                continue;
+            }
             if (commitRepository.existsByRepositoryIdAndCommitSha(repo.getId(), data.sha())) {
                 continue;
             }
@@ -415,6 +455,9 @@ public class RepositoryService {
             commit.setAuthorName(data.authorName());
             commit.setAuthorEmail(data.authorEmail());
             commit.setBranchName(repo.getDefaultBranch());
+            commit.setAdditions(data.additions());
+            commit.setDeletions(data.deletions());
+            commit.setChangedFiles(data.changedFiles());
             commit.setCommittedAt(data.committedAt());
             resolveLinkedUser(data.authorGithubLogin(), data.authorEmail()).ifPresent(commit::setAuthor);
             commitRepository.save(commit);
@@ -435,8 +478,14 @@ public class RepositoryService {
             pr.setState(data.state());
             pr.setSourceBranch(data.sourceBranch());
             pr.setTargetBranch(data.targetBranch());
+            pr.setAdditions(data.additions());
+            pr.setDeletions(data.deletions());
+            pr.setReviewCommentsCount(data.reviewCommentsCount());
             pr.setMergedAt(data.mergedAt());
             pr.setClosedAt(data.closedAt());
+            if (data.githubCreatedAt() != null) {
+                pr.setGithubCreatedAt(data.githubCreatedAt());
+            }
             if (pr.getAuthor() == null) {
                 resolveLinkedUser(data.authorGithubLogin(), null).ifPresent(pr::setAuthor);
             }

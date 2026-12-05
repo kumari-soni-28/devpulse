@@ -15,6 +15,7 @@ public interface CommitRepository extends JpaRepository<Commit, Long> {
     List<Commit> findByRepositoryId(Long repositoryId);
     List<Commit> findByRepositoryProjectId(Long projectId);
     boolean existsByRepositoryIdAndCommitSha(Long repositoryId, String commitSha);
+    java.util.Optional<Commit> findByRepositoryIdAndCommitSha(Long repositoryId, String commitSha);
     long countByRepositoryProjectIdAndCommittedAtBetween(Long projectId, Instant start, Instant end);
 
     @Query("SELECT COUNT(c) FROM Commit c WHERE (:projectId IS NULL OR c.repository.project.id = :projectId)")

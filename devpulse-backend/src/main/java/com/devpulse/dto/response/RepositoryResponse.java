@@ -22,6 +22,8 @@ public record RepositoryResponse(
     int starsCount,
     int forksCount,
     int openIssuesCount,
+    int branchesCount,
+    String branchesSummary,
     SyncStatus syncStatus,
     String syncError,
     Instant lastSyncedAt,
