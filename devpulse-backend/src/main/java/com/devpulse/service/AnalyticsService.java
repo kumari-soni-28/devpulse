@@ -8,6 +8,8 @@ import com.devpulse.entity.enums.PullRequestState;
 import com.devpulse.entity.enums.TaskStatus;
 import com.devpulse.mapper.ActivityAndReportMapper;
 import com.devpulse.repository.*;
+import com.devpulse.security.SecurityUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -41,6 +43,7 @@ public class AnalyticsService {
     private final ActivityLogRepository activityLogRepository;
     private final ActivityAndReportMapper activityMapper;
     private final ProjectHealthService projectHealthService;
+    private final ProjectService projectService;
 
     public AnalyticsService(
             UserRepository userRepository,
@@ -54,6 +57,25 @@ public class AnalyticsService {
             ActivityAndReportMapper activityMapper,
             ProjectHealthService projectHealthService
     ) {
+        this(userRepository, projectRepository, repositoryEntityRepository, commitRepository,
+            pullRequestRepository, issueRepository, taskRepository, activityLogRepository,
+            activityMapper, projectHealthService, null);
+    }
+
+    @Autowired
+    public AnalyticsService(
+            UserRepository userRepository,
+            ProjectRepository projectRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            TaskRepository taskRepository,
+            ActivityLogRepository activityLogRepository,
+            ActivityAndReportMapper activityMapper,
+            ProjectHealthService projectHealthService,
+            ProjectService projectService
+    ) {
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
         this.repositoryEntityRepository = repositoryEntityRepository;
@@ -64,6 +86,7 @@ public class AnalyticsService {
         this.activityLogRepository = activityLogRepository;
         this.activityMapper = activityMapper;
         this.projectHealthService = projectHealthService;
+        this.projectService = projectService;
     }
 
     @Transactional(readOnly = true)
@@ -73,60 +96,112 @@ public class AnalyticsService {
         LocalDate today = LocalDate.now();
         Instant sixMonthsAgo = YearMonth.from(today).minusMonths(5).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 
+        List<Long> targetScopeIds = null;
+        boolean pureDeveloperSelfOnly = false;
+        Long currentUserId = null;
+
+        if (projectService != null) {
+            if (projectId != null) {
+                projectService.verifyProjectMemberAccess(projectService.findProjectOrThrow(projectId));
+                targetScopeIds = List.of(projectId);
+            } else {
+                List<Long> accessible = projectService.getAccessibleProjectIdsForCurrentUser();
+                if (accessible != null) {
+                    if (accessible.isEmpty()) {
+                        return emptyAnalyticsResponse(safeDays, today);
+                    }
+                    targetScopeIds = accessible;
+                }
+            }
+            if (!SecurityUtils.hasRole("ADMIN") && !SecurityUtils.hasRole("PROJECT_MANAGER")) {
+                pureDeveloperSelfOnly = true;
+                currentUserId = SecurityUtils.getCurrentUserId();
+            }
+        } else if (projectId != null) {
+            targetScopeIds = List.of(projectId);
+        }
+
+        List<Long> queryProjectArgs = targetScopeIds == null ? Collections.singletonList((Long) null) : targetScopeIds;
+
         List<User> users = userRepository.findAll();
-        List<Project> projects = projectId != null
-            ? projectRepository.findById(projectId).map(List::of).orElse(List.of())
-            : projectRepository.findAll();
-        List<Repository> repositories = projectId != null
-            ? repositoryEntityRepository.findByProjectId(projectId)
-            : repositoryEntityRepository.findAll();
+        if (pureDeveloperSelfOnly && currentUserId != null) {
+            Long selfId = currentUserId;
+            users = users.stream().filter(u -> u.getId().equals(selfId)).toList();
+        }
+        List<Project> projects;
+        List<Repository> repositories;
+        if (projectId != null) {
+            projects = projectRepository.findById(projectId).map(List::of).orElse(List.of());
+            repositories = repositoryEntityRepository.findByProjectId(projectId);
+        } else if (targetScopeIds != null) {
+            projects = projectRepository.findAllById(targetScopeIds);
+            repositories = new ArrayList<>();
+            for (Long pid : targetScopeIds) {
+                repositories.addAll(repositoryEntityRepository.findByProjectId(pid));
+            }
+        } else {
+            projects = projectRepository.findAll();
+            repositories = repositoryEntityRepository.findAll();
+        }
 
-        // SQL GROUP BY aggregations for developer metrics
         Map<Long, long[]> devCommitStats = new HashMap<>();
-        for (Object[] row : commitRepository.aggregateDeveloperCommitsSince(projectId, cutoff)) {
-            Long uid = ((Number) row[0]).longValue();
-            devCommitStats.put(uid, new long[]{
-                ((Number) row[1]).longValue(),
-                ((Number) row[2]).longValue(),
-                ((Number) row[3]).longValue()
-            });
-        }
-
         Map<Long, long[]> devPrStats = new HashMap<>();
-        for (Object[] row : pullRequestRepository.aggregateDeveloperPrsSince(projectId, cutoff)) {
-            Long uid = ((Number) row[0]).longValue();
-            PullRequestState state = (PullRequestState) row[1];
-            long count = ((Number) row[2]).longValue();
-            long[] arr = devPrStats.computeIfAbsent(uid, k -> new long[2]);
-            arr[0] += count;
-            if (state == PullRequestState.MERGED) {
-                arr[1] += count;
-            }
-        }
-
         Map<Long, Long> devAssignedIssues = new HashMap<>();
-        for (Object[] row : issueRepository.countAssignedGroupedByDeveloper(projectId)) {
-            devAssignedIssues.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-        }
-
         Map<Long, Long> devAssignedTasks = new HashMap<>();
-        for (Object[] row : taskRepository.countAssignedGroupedByDeveloper(projectId)) {
-            devAssignedTasks.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-        }
-
         Map<Long, long[]> devCompletedTasks = new HashMap<>();
-        for (Object[] row : taskRepository.findCompletedTaskProjectionsSince(projectId, cutoff)) {
-            Long uid = ((Number) row[0]).longValue();
-            LocalDate dueDate = (LocalDate) row[1];
-            Instant completedAt = (Instant) row[2];
-            long[] arr = devCompletedTasks.computeIfAbsent(uid, k -> new long[2]);
-            arr[0]++;
-            if (dueDate == null || !completedAt.atZone(ZoneOffset.UTC).toLocalDate().isAfter(dueDate)) {
-                arr[1]++;
+        List<Object[]> issueProjections = new ArrayList<>();
+        List<Object[]> prProjections = new ArrayList<>();
+        List<Object[]> commitStats = new ArrayList<>();
+        List<Instant> fallbackTimestamps = new ArrayList<>();
+        List<Object[]> prDates = new ArrayList<>();
+        List<Instant> completedTaskDates = new ArrayList<>();
+
+        for (Long pidArg : queryProjectArgs) {
+            for (Object[] row : commitRepository.aggregateDeveloperCommitsSince(pidArg, cutoff)) {
+                Long uid = ((Number) row[0]).longValue();
+                long[] acc = devCommitStats.computeIfAbsent(uid, k -> new long[]{0L, 0L, 0L});
+                acc[0] += ((Number) row[1]).longValue();
+                acc[1] += ((Number) row[2]).longValue();
+                acc[2] += ((Number) row[3]).longValue();
             }
+            for (Object[] row : pullRequestRepository.aggregateDeveloperPrsSince(pidArg, cutoff)) {
+                Long uid = ((Number) row[0]).longValue();
+                PullRequestState state = (PullRequestState) row[1];
+                long count = ((Number) row[2]).longValue();
+                long[] arr = devPrStats.computeIfAbsent(uid, k -> new long[2]);
+                arr[0] += count;
+                if (state == PullRequestState.MERGED) {
+                    arr[1] += count;
+                }
+            }
+            for (Object[] row : issueRepository.countAssignedGroupedByDeveloper(pidArg)) {
+                devAssignedIssues.merge(((Number) row[0]).longValue(), ((Number) row[1]).longValue(), Long::sum);
+            }
+            for (Object[] row : taskRepository.countAssignedGroupedByDeveloper(pidArg)) {
+                devAssignedTasks.merge(((Number) row[0]).longValue(), ((Number) row[1]).longValue(), Long::sum);
+            }
+            for (Object[] row : taskRepository.findCompletedTaskProjectionsSince(pidArg, cutoff)) {
+                Long uid = ((Number) row[0]).longValue();
+                LocalDate dueDate = (LocalDate) row[1];
+                Instant completedAt = (Instant) row[2];
+                long[] arr = devCompletedTasks.computeIfAbsent(uid, k -> new long[2]);
+                arr[0]++;
+                if (dueDate == null || !completedAt.atZone(ZoneOffset.UTC).toLocalDate().isAfter(dueDate)) {
+                    arr[1]++;
+                }
+            }
+            issueProjections.addAll(safeList(issueRepository.findIssueAnalyticsProjections(pidArg)));
+            prProjections.addAll(safeList(pullRequestRepository.findPrAnalyticsProjections(pidArg)));
+            List<Object[]> statsPart = commitRepository.findCommitStatsSince(pidArg, sixMonthsAgo);
+            if (statsPart != null && !statsPart.isEmpty()) {
+                commitStats.addAll(statsPart);
+            } else {
+                fallbackTimestamps.addAll(safeList(commitRepository.findCommitTimestampsSince(pidArg, sixMonthsAgo)));
+            }
+            prDates.addAll(safeList(pullRequestRepository.findPrDatesSince(pidArg, sixMonthsAgo)));
+            completedTaskDates.addAll(safeList(taskRepository.findCompletedTaskDatesSince(pidArg, sixMonthsAgo)));
         }
 
-        List<Object[]> issueProjections = issueRepository.findIssueAnalyticsProjections(projectId);
         Map<Long, List<Double>> devResolutionHours = new HashMap<>();
         List<Double> allResolvedDurations = new ArrayList<>();
         for (Object[] row : issueProjections) {
@@ -147,6 +222,9 @@ public class AnalyticsService {
             }
         }
 
+        Map<Long, Long> devReviewComments = PrTelemetryCalculator.aggregateReviewCommentsByAuthor(prProjections, cutoff);
+        Map<Long, Double> devAvgPrCycleHours = PrTelemetryCalculator.aggregateAvgCycleHoursByAuthor(prProjections, cutoff);
+
         List<DeveloperAnalyticsResponse.DeveloperMetric> metrics = new ArrayList<>();
         for (User user : users) {
             Long uid = user.getId();
@@ -164,18 +242,18 @@ public class AnalyticsService {
             long assignedTasks = devAssignedTasks.getOrDefault(uid, 0L);
             long[] tStats = devCompletedTasks.getOrDefault(uid, new long[]{0, 0});
             double onTimeRate = tStats[0] == 0 ? 0.0 : roundTwoDecimals((double) tStats[1] * 100.0 / tStats[0]);
+            long reviewComments = devReviewComments.getOrDefault(uid, 0L);
+            double avgCycleHours = devAvgPrCycleHours.getOrDefault(uid, 0.0);
 
-            int productivityScore = (int) Math.min(100,
-                resHoursList.size() * 18L
-                + mergedPrs * 20L
-                + tStats[0] * 14L
-                + Math.round(onTimeRate * 0.15)
-                + Math.min(cStats[0], 15));
+            int productivityScore = ProductivityScoreCalculator.compute(
+                cStats[0], cStats[1], cStats[2], mergedPrs, resHoursList.size(), tStats[0], onTimeRate, reviewComments
+            );
 
             metrics.add(new DeveloperAnalyticsResponse.DeveloperMetric(
                 uid, user.getUsername(), user.getFullName(), user.getJobTitle(), user.getGithubUsername(),
                 cStats[0], cStats[1], cStats[2], totalPrs, mergedPrs, prMergeRate,
-                assignedIssues, resHoursList.size(), avgResHours, assignedTasks, tStats[0], onTimeRate, productivityScore
+                assignedIssues, resHoursList.size(), avgResHours, assignedTasks, tStats[0], onTimeRate,
+                productivityScore, reviewComments, avgCycleHours
             ));
         }
         metrics.sort((a, b) -> Integer.compare(b.productivityScore(), a.productivityScore()));
@@ -183,23 +261,41 @@ public class AnalyticsService {
         double overallAvgResolutionHours = allResolvedDurations.isEmpty() ? 0.0
             : roundTwoDecimals(allResolvedDurations.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
 
-        List<Instant> commitTimestamps = commitRepository.findCommitTimestampsSince(projectId, sixMonthsAgo);
-        List<Object[]> prDates = pullRequestRepository.findPrDatesSince(projectId, sixMonthsAgo);
+        List<Instant> commitTimestamps = !commitStats.isEmpty()
+            ? commitStats.stream().map(row -> (Instant) row[0]).toList()
+            : fallbackTimestamps;
+        if (commitStats.isEmpty() && !fallbackTimestamps.isEmpty()) {
+            commitStats = fallbackTimestamps.stream().map(ts -> new Object[]{ts, 0, 0}).toList();
+        }
 
         List<DeveloperAnalyticsResponse.CommitTrendPoint> trend =
             buildCommitTrend(commitTimestamps, prDates, issueProjections, today, Math.min(safeDays, 14));
-        List<DeveloperAnalyticsResponse.WeeklyCommitMetric> weeklyCommits = buildWeeklyCommits(commitTimestamps, today);
-        List<DeveloperAnalyticsResponse.MonthlyCommitMetric> monthlyCommits = buildMonthlyCommits(commitTimestamps, prDates, today);
+        List<DeveloperAnalyticsResponse.WeeklyCommitMetric> weeklyCommits = buildWeeklyCommits(commitStats, today);
+        List<DeveloperAnalyticsResponse.MonthlyCommitMetric> monthlyCommits = buildMonthlyCommits(commitStats, prDates, today);
         List<DeveloperAnalyticsResponse.PrMergeTrendPoint> prMergeTrends = buildPrMergeTrends(prDates, today);
         List<DeveloperAnalyticsResponse.IssueResolutionTrendPoint> issueResolutionTrends = buildIssueResolutionTrends(issueProjections, today);
         List<DeveloperAnalyticsResponse.ProjectComparisonPoint> projectComparison = buildProjectComparison(projects);
-        List<DeveloperAnalyticsResponse.RepositoryActivityPoint> repoHistory = buildRepositoryActivity(projectId, repositories);
+        List<DeveloperAnalyticsResponse.RepositoryActivityPoint> repoHistory = buildRepositoryActivity(queryProjectArgs, repositories);
+        DeveloperAnalyticsResponse.PrCycleTimeAnalytics prCycleTimeAnalytics =
+            PrTelemetryCalculator.computeCycleTimeAnalytics(prProjections, today, Instant.now());
+        DeveloperAnalyticsResponse.PrReviewStatistics prReviewStatistics =
+            PrTelemetryCalculator.computeReviewStatistics(prProjections);
+        List<DeveloperAnalyticsResponse.ProductivityTrendPoint> weeklyProductivityTrends =
+            buildWeeklyProductivityTrends(commitStats, prDates, issueProjections, completedTaskDates, today);
+        List<DeveloperAnalyticsResponse.ProductivityTrendPoint> monthlyProductivityTrends =
+            buildMonthlyProductivityTrends(commitStats, prDates, issueProjections, completedTaskDates, today);
 
+        final List<Long> finalActivityScope = targetScopeIds;
         List<ActivityLogResponse> teamActivity = activityLogRepository
-            .findAll((root, query, cb) -> projectId != null
-                ? cb.equal(root.get("project").get("id"), projectId)
-                : cb.conjunction(),
-                PageRequest.of(0, 15, Sort.by(Sort.Direction.DESC, "createdAt")))
+            .findAll((root, query, cb) -> {
+                if (projectId != null) {
+                    return cb.equal(root.get("project").get("id"), projectId);
+                }
+                if (finalActivityScope != null) {
+                    return root.get("project").get("id").in(finalActivityScope);
+                }
+                return cb.conjunction();
+            }, PageRequest.of(0, 15, Sort.by(Sort.Direction.DESC, "createdAt")))
             .getContent().stream()
             .map(activityMapper::toActivityResponse)
             .toList();
@@ -215,7 +311,11 @@ public class AnalyticsService {
             issueResolutionTrends,
             projectComparison,
             repoHistory,
-            teamActivity
+            teamActivity,
+            prCycleTimeAnalytics,
+            prReviewStatistics,
+            weeklyProductivityTrends,
+            monthlyProductivityTrends
         );
     }
 
@@ -246,21 +346,31 @@ public class AnalyticsService {
         return points;
     }
 
-    private List<DeveloperAnalyticsResponse.WeeklyCommitMetric> buildWeeklyCommits(List<Instant> commitTimestamps, LocalDate today) {
+    private List<DeveloperAnalyticsResponse.WeeklyCommitMetric> buildWeeklyCommits(List<Object[]> commitStats, LocalDate today) {
         List<DeveloperAnalyticsResponse.WeeklyCommitMetric> points = new ArrayList<>();
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MMM d");
         for (int i = 7; i >= 0; i--) {
             LocalDate startDay = today.minusWeeks(i).minusDays(today.getDayOfWeek().getValue() - 1L);
             Instant start = startDay.atStartOfDay(ZoneOffset.UTC).toInstant();
             Instant end = startDay.plusDays(7).atStartOfDay(ZoneOffset.UTC).toInstant();
-            long count = commitTimestamps.stream().filter(ts -> ts != null && !ts.isBefore(start) && ts.isBefore(end)).count();
-            points.add(new DeveloperAnalyticsResponse.WeeklyCommitMetric(startDay.format(fmt), count));
+            long count = 0L;
+            long additions = 0L;
+            long deletions = 0L;
+            for (Object[] row : commitStats) {
+                Instant ts = (Instant) row[0];
+                if (ts != null && !ts.isBefore(start) && ts.isBefore(end)) {
+                    count++;
+                    additions += row[1] != null ? ((Number) row[1]).longValue() : 0L;
+                    deletions += row[2] != null ? ((Number) row[2]).longValue() : 0L;
+                }
+            }
+            points.add(new DeveloperAnalyticsResponse.WeeklyCommitMetric(startDay.format(fmt), count, additions, deletions));
         }
         return points;
     }
 
     private List<DeveloperAnalyticsResponse.MonthlyCommitMetric> buildMonthlyCommits(
-            List<Instant> commitTimestamps,
+            List<Object[]> commitStats,
             List<Object[]> prDates,
             LocalDate today
     ) {
@@ -271,13 +381,98 @@ public class AnalyticsService {
             YearMonth ym = current.minusMonths(i);
             Instant start = ym.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
             Instant end = ym.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-            long cCount = commitTimestamps.stream().filter(ts -> ts != null && !ts.isBefore(start) && ts.isBefore(end)).count();
+            long cCount = 0L;
+            long additions = 0L;
+            long deletions = 0L;
+            for (Object[] row : commitStats) {
+                Instant ts = (Instant) row[0];
+                if (ts != null && !ts.isBefore(start) && ts.isBefore(end)) {
+                    cCount++;
+                    additions += row[1] != null ? ((Number) row[1]).longValue() : 0L;
+                    deletions += row[2] != null ? ((Number) row[2]).longValue() : 0L;
+                }
+            }
             long prCount = prDates.stream()
                 .filter(p -> p[0] != null && !((Instant) p[0]).isBefore(start) && ((Instant) p[0]).isBefore(end))
                 .count();
-            points.add(new DeveloperAnalyticsResponse.MonthlyCommitMetric(ym.format(fmt), cCount, prCount));
+            points.add(new DeveloperAnalyticsResponse.MonthlyCommitMetric(ym.format(fmt), cCount, prCount, additions, deletions));
         }
         return points;
+    }
+
+    private List<DeveloperAnalyticsResponse.ProductivityTrendPoint> buildWeeklyProductivityTrends(
+            List<Object[]> commitStats,
+            List<Object[]> prDates,
+            List<Object[]> issueProjections,
+            List<Instant> completedTaskDates,
+            LocalDate today
+    ) {
+        List<DeveloperAnalyticsResponse.ProductivityTrendPoint> points = new ArrayList<>();
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MMM d");
+        for (int i = 7; i >= 0; i--) {
+            LocalDate startDay = today.minusWeeks(i).minusDays(today.getDayOfWeek().getValue() - 1L);
+            Instant start = startDay.atStartOfDay(ZoneOffset.UTC).toInstant();
+            Instant end = startDay.plusDays(7).atStartOfDay(ZoneOffset.UTC).toInstant();
+            points.add(aggregateProductivityBucket(startDay.format(fmt), start, end, commitStats, prDates, issueProjections, completedTaskDates));
+        }
+        return points;
+    }
+
+    private List<DeveloperAnalyticsResponse.ProductivityTrendPoint> buildMonthlyProductivityTrends(
+            List<Object[]> commitStats,
+            List<Object[]> prDates,
+            List<Object[]> issueProjections,
+            List<Instant> completedTaskDates,
+            LocalDate today
+    ) {
+        List<DeveloperAnalyticsResponse.ProductivityTrendPoint> points = new ArrayList<>();
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MMM yy");
+        YearMonth current = YearMonth.from(today);
+        for (int i = 5; i >= 0; i--) {
+            YearMonth ym = current.minusMonths(i);
+            Instant start = ym.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            Instant end = ym.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            points.add(aggregateProductivityBucket(ym.format(fmt), start, end, commitStats, prDates, issueProjections, completedTaskDates));
+        }
+        return points;
+    }
+
+    private DeveloperAnalyticsResponse.ProductivityTrendPoint aggregateProductivityBucket(
+            String label,
+            Instant start,
+            Instant end,
+            List<Object[]> commitStats,
+            List<Object[]> prDates,
+            List<Object[]> issueProjections,
+            List<Instant> completedTaskDates
+    ) {
+        long commits = 0L;
+        long additions = 0L;
+        long deletions = 0L;
+        for (Object[] row : commitStats) {
+            Instant ts = (Instant) row[0];
+            if (ts != null && !ts.isBefore(start) && ts.isBefore(end)) {
+                commits++;
+                additions += row[1] != null ? ((Number) row[1]).longValue() : 0L;
+                deletions += row[2] != null ? ((Number) row[2]).longValue() : 0L;
+            }
+        }
+        long mergedPrs = prDates.stream()
+            .filter(p -> p[1] != null && !((Instant) p[1]).isBefore(start) && ((Instant) p[1]).isBefore(end))
+            .count();
+        long resolvedIssues = issueProjections.stream()
+            .filter(iss -> iss[1] != null && !((Instant) iss[1]).isBefore(start) && ((Instant) iss[1]).isBefore(end))
+            .count();
+        long completedTasks = completedTaskDates.stream()
+            .filter(ts -> ts != null && !ts.isBefore(start) && ts.isBefore(end))
+            .count();
+
+        int score = ProductivityScoreCalculator.compute(
+            commits, additions, deletions, mergedPrs, resolvedIssues, completedTasks, completedTasks > 0 ? 100.0 : 0.0, 0L
+        );
+        return new DeveloperAnalyticsResponse.ProductivityTrendPoint(
+            label, commits, additions, deletions, mergedPrs, resolvedIssues, completedTasks, score
+        );
     }
 
     private List<DeveloperAnalyticsResponse.PrMergeTrendPoint> buildPrMergeTrends(List<Object[]> prDates, LocalDate today) {
@@ -366,29 +561,30 @@ public class AnalyticsService {
     }
 
     private List<DeveloperAnalyticsResponse.RepositoryActivityPoint> buildRepositoryActivity(
-            Long projectId,
+            List<Long> queryProjectArgs,
             List<Repository> repositories
     ) {
         Map<Long, Long> commitsByRepo = new HashMap<>();
-        for (Object[] row : commitRepository.countGroupedByRepository(projectId)) {
-            commitsByRepo.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-        }
-
         Map<Long, long[]> prsByRepo = new HashMap<>();
-        for (Object[] row : pullRequestRepository.countGroupedByRepositoryAndState(projectId)) {
-            Long rid = ((Number) row[0]).longValue();
-            PullRequestState state = (PullRequestState) row[1];
-            long count = ((Number) row[2]).longValue();
-            long[] arr = prsByRepo.computeIfAbsent(rid, k -> new long[2]);
-            arr[0] += count;
-            if (state == PullRequestState.MERGED) {
-                arr[1] += count;
-            }
-        }
-
         Map<Long, Long> issuesByRepo = new HashMap<>();
-        for (Object[] row : issueRepository.countGroupedByRepository(projectId)) {
-            issuesByRepo.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+
+        for (Long pidArg : queryProjectArgs) {
+            for (Object[] row : commitRepository.countGroupedByRepository(pidArg)) {
+                commitsByRepo.merge(((Number) row[0]).longValue(), ((Number) row[1]).longValue(), Long::sum);
+            }
+            for (Object[] row : pullRequestRepository.countGroupedByRepositoryAndState(pidArg)) {
+                Long rid = ((Number) row[0]).longValue();
+                PullRequestState state = (PullRequestState) row[1];
+                long count = ((Number) row[2]).longValue();
+                long[] arr = prsByRepo.computeIfAbsent(rid, k -> new long[2]);
+                arr[0] += count;
+                if (state == PullRequestState.MERGED) {
+                    arr[1] += count;
+                }
+            }
+            for (Object[] row : issueRepository.countGroupedByRepository(pidArg)) {
+                issuesByRepo.merge(((Number) row[0]).longValue(), ((Number) row[1]).longValue(), Long::sum);
+            }
         }
 
         List<DeveloperAnalyticsResponse.RepositoryActivityPoint> list = new ArrayList<>();
@@ -420,6 +616,30 @@ public class AnalyticsService {
             map.put((TaskStatus) row[0], ((Number) row[1]).longValue());
         }
         return map;
+    }
+
+    private DeveloperAnalyticsResponse emptyAnalyticsResponse(int safeDays, LocalDate today) {
+        return new DeveloperAnalyticsResponse(
+            safeDays,
+            0.0,
+            List.of(),
+            buildCommitTrend(List.of(), List.of(), List.of(), today, Math.min(safeDays, 14)),
+            buildWeeklyCommits(List.of(), today),
+            buildMonthlyCommits(List.of(), List.of(), today),
+            buildPrMergeTrends(List.of(), today),
+            buildIssueResolutionTrends(List.of(), today),
+            List.of(),
+            List.of(),
+            List.of(),
+            PrTelemetryCalculator.computeCycleTimeAnalytics(List.of(), today, Instant.now()),
+            PrTelemetryCalculator.computeReviewStatistics(List.of()),
+            buildWeeklyProductivityTrends(List.of(), List.of(), List.of(), List.of(), today),
+            buildMonthlyProductivityTrends(List.of(), List.of(), List.of(), List.of(), today)
+        );
+    }
+
+    private <T> List<T> safeList(List<T> list) {
+        return list != null ? list : List.of();
     }
 
     private double roundTwoDecimals(double val) {

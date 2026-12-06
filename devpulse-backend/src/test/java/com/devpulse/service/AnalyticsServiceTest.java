@@ -106,10 +106,18 @@ class AnalyticsServiceTest {
         when(issueRepository.findIssueAnalyticsProjections(isNull()))
             .thenReturn(Collections.singletonList(new Object[]{now.minus(10, ChronoUnit.HOURS), now.minus(2, ChronoUnit.HOURS), IssueStatus.RESOLVED, 1L, 1L}));
 
-        when(commitRepository.findCommitTimestampsSince(isNull(), any(Instant.class)))
-            .thenReturn(List.of(now.minus(1, ChronoUnit.DAYS)));
+        when(commitRepository.findCommitStatsSince(isNull(), any(Instant.class)))
+            .thenReturn(Collections.singletonList(new Object[]{now.minus(1, ChronoUnit.DAYS), 120, 20}));
         when(pullRequestRepository.findPrDatesSince(isNull(), any(Instant.class)))
             .thenReturn(Collections.singletonList(new Object[]{now.minus(2, ChronoUnit.DAYS), now.minus(1, ChronoUnit.DAYS), null, PullRequestState.MERGED}));
+        when(pullRequestRepository.findPrAnalyticsProjections(isNull()))
+            .thenReturn(List.of(
+                new Object[]{now.minus(10, ChronoUnit.HOURS), now.minus(4, ChronoUnit.HOURS), null, PullRequestState.MERGED, 180, 40, 6, 1L},
+                new Object[]{now.minus(20, ChronoUnit.HOURS), now.minus(8, ChronoUnit.HOURS), null, PullRequestState.MERGED, 80, 20, 2, 1L},
+                new Object[]{now.minus(5, ChronoUnit.HOURS), null, null, PullRequestState.OPEN, 40, 10, 0, 1L}
+            ));
+        when(taskRepository.findCompletedTaskDatesSince(isNull(), any(Instant.class)))
+            .thenReturn(List.of(now.minus(1, ChronoUnit.HOURS)));
 
         when(commitRepository.countGroupedByProject()).thenReturn(Collections.singletonList(new Object[]{10L, 3L}));
         when(issueRepository.countGroupedByStatus(10L)).thenReturn(Collections.singletonList(new Object[]{IssueStatus.RESOLVED, 1L}));
@@ -129,10 +137,35 @@ class AnalyticsServiceTest {
         assertEquals(30, response.windowDays());
         assertEquals(8.0, response.avgIssueResolutionHours());
         assertEquals(1, response.developers().size());
-        assertEquals(100.0, response.developers().get(0).prMergeRatePercent());
-        assertEquals(100.0, response.developers().get(0).onTimeTaskRatePercent());
+        DeveloperAnalyticsResponse.DeveloperMetric alex = response.developers().get(0);
+        assertEquals(100.0, alex.prMergeRatePercent());
+        assertEquals(100.0, alex.onTimeTaskRatePercent());
+        assertEquals(8L, alex.prReviewComments());
+        assertEquals(9.0, alex.avgPrCycleTimeHours());
+        int expectedScore = ProductivityScoreCalculator.compute(3L, 120L, 20L, 2L, 1L, 1L, 100.0, 8L);
+        assertEquals(expectedScore, alex.productivityScore());
+
+        assertNotNull(response.prCycleTimeAnalytics());
+        assertEquals(2L, response.prCycleTimeAnalytics().mergedPrCount());
+        assertEquals(9.0, response.prCycleTimeAnalytics().avgCycleTimeHours());
+        assertEquals(9.0, response.prCycleTimeAnalytics().medianCycleTimeHours());
+        assertEquals(6.0, response.prCycleTimeAnalytics().minCycleTimeHours());
+        assertEquals(12.0, response.prCycleTimeAnalytics().maxCycleTimeHours());
+        assertEquals(8, response.prCycleTimeAnalytics().weeklyTrend().size());
+
+        assertNotNull(response.prReviewStatistics());
+        assertEquals(3L, response.prReviewStatistics().totalPrs());
+        assertEquals(2L, response.prReviewStatistics().reviewedPrsCount());
+        assertEquals(66.67, response.prReviewStatistics().reviewedPrRatePercent());
+        assertEquals(8L, response.prReviewStatistics().totalReviewComments());
+        assertEquals(2.67, response.prReviewStatistics().avgReviewCommentsPerPr());
+        assertEquals(300L, response.prReviewStatistics().totalAdditions());
+        assertEquals(70L, response.prReviewStatistics().totalDeletions());
+
         assertEquals(8, response.weeklyCommits().size());
         assertEquals(6, response.monthlyCommits().size());
+        assertEquals(8, response.weeklyProductivityTrends().size());
+        assertEquals(6, response.monthlyProductivityTrends().size());
         assertEquals(8, response.prMergeTrends().size());
         assertEquals(8, response.issueResolutionTrends().size());
         assertEquals(1, response.projectComparison().size());

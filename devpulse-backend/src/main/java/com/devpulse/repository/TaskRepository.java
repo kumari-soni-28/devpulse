@@ -43,4 +43,8 @@ public interface TaskRepository extends JpaRepository<Task, Long>, JpaSpecificat
            "AND t.status = com.devpulse.entity.enums.TaskStatus.DONE AND t.completedAt >= :cutoff " +
            "AND (:projectId IS NULL OR t.project.id = :projectId)")
     List<Object[]> findCompletedTaskProjectionsSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
+
+    @Query("SELECT t.completedAt FROM Task t WHERE t.status = com.devpulse.entity.enums.TaskStatus.DONE " +
+           "AND t.completedAt >= :cutoff AND (:projectId IS NULL OR t.project.id = :projectId)")
+    List<Instant> findCompletedTaskDatesSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
 }

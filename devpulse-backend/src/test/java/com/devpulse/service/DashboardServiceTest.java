@@ -20,6 +20,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
@@ -101,10 +102,17 @@ class DashboardServiceTest {
                 new Object[]{now.minus(2, ChronoUnit.HOURS), 60, 15}
             ));
         when(pullRequestRepository.findPrDatesSince(isNull(), any(Instant.class))).thenReturn(List.of());
+        when(pullRequestRepository.findPrAnalyticsProjections(isNull()))
+            .thenReturn(Collections.singletonList(
+                new Object[]{now.minus(10, ChronoUnit.HOURS), now.minus(4, ChronoUnit.HOURS), null, PullRequestState.MERGED, 120, 30, 4, 1L}
+            ));
         when(issueRepository.findIssueAnalyticsProjections(isNull())).thenReturn(List.of());
-        when(commitRepository.aggregateDeveloperCommitsSince(isNull(), any(Instant.class))).thenReturn(List.of());
-        when(pullRequestRepository.aggregateDeveloperPrsSince(isNull(), any(Instant.class))).thenReturn(List.of());
-        when(taskRepository.findCompletedTaskProjectionsSince(isNull(), any(Instant.class))).thenReturn(List.of());
+        when(commitRepository.aggregateDeveloperCommitsSince(isNull(), any(Instant.class)))
+            .thenReturn(Collections.singletonList(new Object[]{1L, 2L, 200L, 50L}));
+        when(pullRequestRepository.aggregateDeveloperPrsSince(isNull(), any(Instant.class)))
+            .thenReturn(Collections.singletonList(new Object[]{1L, PullRequestState.MERGED, 1L}));
+        when(taskRepository.findCompletedTaskProjectionsSince(isNull(), any(Instant.class)))
+            .thenReturn(Collections.singletonList(new Object[]{1L, LocalDate.now().plusDays(1), now.minus(1, ChronoUnit.HOURS)}));
         when(userRepository.findAll()).thenReturn(List.of(dev));
 
         when(taskRepository.countGroupedByStatus(10L))
@@ -120,6 +128,12 @@ class DashboardServiceTest {
 
         assertEquals(4L, summary.totalRepositories());
         assertEquals(92, summary.projectHealthScore());
+        assertEquals(6.0, summary.avgPrCycleTimeHours());
+        assertEquals(4.0, summary.avgPrReviewComments());
+        assertEquals(100.0, summary.reviewedPrRatePercent());
+        assertEquals(1, summary.developerComparison().size());
+        int expectedScore = ProductivityScoreCalculator.compute(2L, 200L, 50L, 1L, 0L, 1L, 100.0, 4L);
+        assertEquals(expectedScore, summary.developerComparison().get(0).productivityScore());
         DashboardSummaryResponse.WeeklyCommitPoint currentWeek = summary.weeklyCommits().get(summary.weeklyCommits().size() - 1);
         assertEquals(2L, currentWeek.commits());
         assertEquals(200L, currentWeek.additions());

@@ -34,4 +34,9 @@ public interface PullRequestRepository extends JpaRepository<PullRequest, Long> 
     @Query("SELECT p.createdAt, p.mergedAt, p.closedAt, p.state FROM PullRequest p " +
            "WHERE p.createdAt >= :cutoff AND (:projectId IS NULL OR p.repository.project.id = :projectId)")
     List<Object[]> findPrDatesSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
+
+    @Query("SELECT COALESCE(p.githubCreatedAt, p.createdAt), p.mergedAt, p.closedAt, p.state, " +
+           "p.additions, p.deletions, p.reviewCommentsCount, p.author.id " +
+           "FROM PullRequest p WHERE (:projectId IS NULL OR p.repository.project.id = :projectId)")
+    List<Object[]> findPrAnalyticsProjections(@Param("projectId") Long projectId);
 }
