@@ -117,7 +117,11 @@ export default function DashboardPage() {
             <StatCard
               label="Open Pull Requests"
               value={summary.openPullRequests}
-              subtext={`${summary.mergedPullRequests} merged`}
+              subtext={
+                summary.avgPrCycleTimeHours > 0
+                  ? `${summary.mergedPullRequests} merged · ${summary.avgPrCycleTimeHours}h avg cycle`
+                  : `${summary.mergedPullRequests} merged`
+              }
               icon={GitPullRequest}
               accent="violet"
             />
@@ -147,7 +151,14 @@ export default function DashboardPage() {
           {/* Primary Charts: Weekly Commits & Monthly Repo Activity */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <Card>
-              <CardHeader title="Weekly Commits" subtitle="Commit cadence over the last 8 weeks" />
+              <CardHeader
+                title="Weekly Commits"
+                subtitle={
+                  summary.weeklyCommits?.some((w) => w.additions > 0 || w.deletions > 0)
+                    ? `Last 8 weeks (${summary.weeklyCommits.reduce((s, w) => s + (w.additions || 0), 0)} additions / ${summary.weeklyCommits.reduce((s, w) => s + (w.deletions || 0), 0)} deletions)`
+                    : 'Commit cadence over the last 8 weeks'
+                }
+              />
               <div className="p-4 h-72">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={summary.weeklyCommits}>
@@ -219,7 +230,7 @@ export default function DashboardPage() {
             <Card>
               <CardHeader
                 title="Developer Contribution Comparison"
-                subtitle="Balanced PR merges, issue resolutions, task completions, and commits"
+                subtitle="Normalized 0–100 index across PR merges, resolved issues, tasks, commits, diffs, and reviews"
               />
               <div className="p-4 h-72">
                 {summary.developerComparison?.length > 0 ? (

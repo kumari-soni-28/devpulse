@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Award, GitMerge, ShieldCheck, Timer } from 'lucide-react';
+import { Award, Clock, GitMerge, MessageSquare, ShieldCheck, Timer } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -25,6 +25,7 @@ export default function AnalyticsPage() {
   const [projects, setProjects] = useState([]);
   const [projectId, setProjectId] = useState('');
   const [days, setDays] = useState(30);
+  const [trendGranularity, setTrendGranularity] = useState('weekly');
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -54,6 +55,12 @@ export default function AnalyticsPage() {
   const totalMergedPrs = devs.reduce((sum, d) => sum + d.pullRequestsMerged, 0);
   const totalResolved = devs.reduce((sum, d) => sum + d.issuesResolved, 0);
   const avgScore = devs.length > 0 ? Math.round(devs.reduce((sum, d) => sum + d.productivityScore, 0) / devs.length) : 0;
+  const prCycle = analytics?.prCycleTimeAnalytics;
+  const prReview = analytics?.prReviewStatistics;
+  const productivityTrendData =
+    trendGranularity === 'monthly'
+      ? analytics?.monthlyProductivityTrends || []
+      : analytics?.weeklyProductivityTrends || [];
 
   return (
     <div className="space-y-6">
@@ -95,9 +102,29 @@ export default function AnalyticsPage() {
         <SectionLoader label="Computing engineering analytics..." />
       ) : analytics ? (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard label="Avg Engineering Index" value={`${avgScore} / 100`} subtext="Weighted quality + delivery" icon={Award} accent="indigo" />
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+            <StatCard
+              label="Avg Engineering Index"
+              value={`${avgScore} / 100`}
+              subtext="Normalized 0–100 (PRs, issues, tasks, diffs, reviews)"
+              icon={Award}
+              accent="indigo"
+            />
             <StatCard label="Merged Pull Requests" value={totalMergedPrs} subtext={`Last ${analytics.windowDays} days`} icon={GitMerge} accent="violet" />
+            <StatCard
+              label="Avg PR Cycle Time"
+              value={`${prCycle?.avgCycleTimeHours ?? 0}h`}
+              subtext={prCycle ? `Median ${prCycle.medianCycleTimeHours}h · Open avg ${prCycle.openPrAvgAgeHours}h` : 'Created to merged'}
+              icon={Clock}
+              accent="amber"
+            />
+            <StatCard
+              label="PR Review Coverage"
+              value={`${prReview?.reviewedPrRatePercent ?? 0}%`}
+              subtext={prReview ? `${prReview.totalReviewComments} comments (${prReview.avgReviewCommentsPerPr}/PR)` : 'Review engagement'}
+              icon={MessageSquare}
+              accent="emerald"
+            />
             <StatCard label="Issues Resolved" value={totalResolved} subtext="Bugs & quality fixes" icon={ShieldCheck} accent="emerald" />
             <StatCard
               label="Avg Issue Resolution"
@@ -106,6 +133,80 @@ export default function AnalyticsPage() {
               icon={Timer}
               accent="sky"
             />
+          </div>
+
+          {/* Weekly/Monthly Productivity Trends & PR Cycle Time */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <Card>
+              <CardHeader
+                title="Productivity Trends"
+                subtitle={
+                  trendGranularity === 'monthly'
+                    ? 'Monthly composite productivity index & delivery output (6 months)'
+                    : 'Weekly composite productivity index & delivery output (8 weeks)'
+                }
+                action={
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setTrendGranularity('weekly')}
+                      className={`px-2.5 py-1 rounded-md transition-colors ${
+                        trendGranularity === 'weekly' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600'
+                      }`}
+                    >
+                      Weekly
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTrendGranularity('monthly')}
+                      className={`px-2.5 py-1 rounded-md transition-colors ${
+                        trendGranularity === 'monthly' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600'
+                      }`}
+                    >
+                      Monthly
+                    </button>
+                  </div>
+                }
+              />
+              <div className="p-4 h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={productivityTrendData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                    <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line type="monotone" dataKey="productivityScore" name="Productivity Index" stroke="#4f46e5" strokeWidth={2.5} />
+                    <Line type="monotone" dataKey="pullRequestsMerged" name="Merged PRs" stroke="#8b5cf6" strokeWidth={2} />
+                    <Line type="monotone" dataKey="tasksCompleted" name="Completed Tasks" stroke="#10b981" strokeWidth={2} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="PR Cycle-Time & Review Stats"
+                subtitle={
+                  prReview
+                    ? `Min ${prCycle?.minCycleTimeHours ?? 0}h · Max ${prCycle?.maxCycleTimeHours ?? 0}h · Avg Diff ${prReview.avgDiffLinesPerPr} lines/PR`
+                    : 'Weekly mean hours from PR creation to merge'
+                }
+              />
+              <div className="p-4 h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={prCycle?.weeklyTrend || []}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                    <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar dataKey="avgCycleTimeHours" name="Avg Cycle Hours" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="mergedCount" name="Merged PRs" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
           </div>
 
           {/* Weekly & Monthly Commits */}
@@ -266,7 +367,7 @@ export default function AnalyticsPage() {
           <Card>
             <CardHeader
               title="Developer Contribution Matrix"
-              subtitle="Multi-factor evaluation: avoids commit-count-only bias"
+              subtitle="Normalized 0–100 score: PR merges (30%), issues (23%), tasks & on-time rate (30%), commits & diffs (13%), PR reviews (4%)"
             />
             {devs.length === 0 ? (
               <EmptyState title="No developer activity recorded yet" />
@@ -277,10 +378,11 @@ export default function AnalyticsPage() {
                     <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50/70">
                       <th className="px-4 py-3">Developer</th>
                       <th className="px-4 py-3">PRs (Merged / Rate)</th>
+                      <th className="px-4 py-3">Reviews & Cycle</th>
                       <th className="px-4 py-3">Issues Resolved</th>
                       <th className="px-4 py-3">Avg Resolution</th>
                       <th className="px-4 py-3">Tasks (On-Time %)</th>
-                      <th className="px-4 py-3">Commits</th>
+                      <th className="px-4 py-3">Commits (Lines)</th>
                       <th className="px-4 py-3">Balanced Score</th>
                     </tr>
                   </thead>
@@ -296,6 +398,9 @@ export default function AnalyticsPage() {
                         <td className="px-4 py-3 text-xs tabular-nums">
                           {d.pullRequestsMerged}/{d.pullRequestsOpened} ({d.prMergeRatePercent}%)
                         </td>
+                        <td className="px-4 py-3 text-xs tabular-nums text-slate-600">
+                          {d.prReviewComments ?? 0} comments · {d.avgPrCycleTimeHours ?? 0}h
+                        </td>
                         <td className="px-4 py-3 text-xs tabular-nums font-medium text-emerald-700">
                           {d.issuesResolved} / {d.issuesAssigned} assigned
                         </td>
@@ -303,7 +408,14 @@ export default function AnalyticsPage() {
                         <td className="px-4 py-3 text-xs tabular-nums">
                           {d.tasksCompleted}/{d.tasksAssigned} ({d.onTimeTaskRatePercent}%)
                         </td>
-                        <td className="px-4 py-3 text-xs tabular-nums text-slate-600">{d.commitsCount}</td>
+                        <td className="px-4 py-3 text-xs tabular-nums text-slate-600">
+                          {d.commitsCount}
+                          {(d.linesAdded > 0 || d.linesDeleted > 0) && (
+                            <span className="block text-[11px] text-slate-400">
+                              +{d.linesAdded} / -{d.linesDeleted}
+                            </span>
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2">
                             <div className="w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
