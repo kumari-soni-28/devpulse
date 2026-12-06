@@ -168,4 +168,61 @@ class ProjectServiceTest {
         assertThrows(BadRequestException.class,
             () -> projectService.updateMemberRole(100L, 5L, new UpdateMemberRoleRequest(ProjectRole.DEVELOPER)));
     }
+
+    @Test
+    void verifyProjectManagementAccess_ShouldDenyProjectManagerNotAssignedToProject() {
+        User otherOwner = new User();
+        otherOwner.setId(99L);
+
+        Project foreignProject = new Project();
+        foreignProject.setId(101L);
+        foreignProject.setProjectKey("FRN");
+        foreignProject.setOwner(otherOwner);
+
+        when(projectMemberRepository.findByProjectIdAndUserId(101L, 5L)).thenReturn(Optional.empty());
+
+        assertThrows(com.devpulse.exception.ForbiddenOperationException.class,
+            () -> projectService.verifyProjectManagementAccess(foreignProject));
+    }
+
+    @Test
+    void addMember_ShouldRejectDeactivatedUser() {
+        Project project = new Project();
+        project.setId(100L);
+        project.setProjectKey("DPC");
+        project.setOwner(manager);
+
+        User inactive = new User();
+        inactive.setId(44L);
+        inactive.setUsername("old.dev");
+        inactive.setActive(false);
+
+        when(projectRepository.findById(100L)).thenReturn(Optional.of(project));
+        when(userService.findUserOrThrow(44L)).thenReturn(inactive);
+
+        assertThrows(BadRequestException.class,
+            () -> projectService.addMember(100L, new ProjectMemberRequest(44L, ProjectRole.DEVELOPER)));
+    }
+
+    @Test
+    void verifyProjectContributorAccess_ShouldBlockViewerMutations() {
+        User otherOwner = new User();
+        otherOwner.setId(99L);
+
+        Project project = new Project();
+        project.setId(100L);
+        project.setProjectKey("DPC");
+        project.setOwner(otherOwner);
+
+        ProjectMember viewerMember = new ProjectMember();
+        viewerMember.setProject(project);
+        viewerMember.setUser(manager);
+        viewerMember.setProjectRole(ProjectRole.VIEWER);
+
+        when(projectMemberRepository.existsByProjectIdAndUserId(100L, 5L)).thenReturn(true);
+        when(projectMemberRepository.findByProjectIdAndUserId(100L, 5L)).thenReturn(Optional.of(viewerMember));
+
+        assertThrows(com.devpulse.exception.ForbiddenOperationException.class,
+            () -> projectService.verifyProjectContributorAccess(project));
+    }
 }

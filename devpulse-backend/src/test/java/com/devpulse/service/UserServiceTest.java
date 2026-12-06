@@ -160,4 +160,33 @@ class UserServiceTest {
         when(userRepository.findById(999L)).thenReturn(Optional.empty());
         assertThrows(ResourceNotFoundException.class, () -> userService.getUserById(999L));
     }
+
+    @Test
+    void updateUserStatus_ShouldToggleActiveAndBlockSelfDeactivation() {
+        User target = new User();
+        target.setId(2L);
+        target.setUsername("dev.user");
+        target.setEmail("dev@devpulse.io");
+        target.setFullName("Dev User");
+        target.setActive(true);
+
+        when(userRepository.findById(2L)).thenReturn(Optional.of(target));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(currentUser));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        UserResponse deactivated = userService.updateUserStatus(2L, false);
+        assertFalse(deactivated.active());
+        verify(activityLogService).record(isNull(), eq(currentUser), eq("USER"), eq(2L),
+            eq("USER_DEACTIVATED"), contains("Deactivated user account"), anyString());
+
+        assertThrows(BadRequestException.class, () -> userService.updateUserStatus(1L, false));
+    }
+
+    @Test
+    void updateUserRoles_ShouldBlockRemovingOwnAdminRole() {
+        when(userRepository.findById(1L)).thenReturn(Optional.of(currentUser));
+
+        assertThrows(BadRequestException.class,
+            () -> userService.updateUserRoles(1L, new UpdateUserRolesRequest(Set.of(RoleName.DEVELOPER))));
+    }
 }

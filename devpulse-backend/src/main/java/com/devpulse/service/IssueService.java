@@ -64,7 +64,7 @@ public class IssueService {
     @Transactional
     public IssueResponse createIssue(IssueCreateRequest request) {
         Project project = projectService.findProjectOrThrow(request.projectId());
-        projectService.verifyProjectMemberAccess(project);
+        projectService.verifyProjectContributorAccess(project);
         Repository repository = resolveProjectRepository(project, request.repositoryId());
         User reporter = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         User assignee = request.assigneeId() != null ? userService.findUserOrThrow(request.assigneeId()) : null;
@@ -178,7 +178,7 @@ public class IssueService {
     @Transactional
     public IssueResponse updateIssue(Long id, IssueUpdateRequest request) {
         Issue issue = findIssueOrThrow(id);
-        projectService.verifyProjectMemberAccess(issue.getProject());
+        projectService.verifyProjectContributorAccess(issue.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         IssueStatus prevStatus = issue.getStatus();
@@ -218,7 +218,7 @@ public class IssueService {
     @Transactional
     public IssueResponse assignIssue(Long id, IssueAssignRequest request) {
         Issue issue = findIssueOrThrow(id);
-        projectService.verifyProjectMemberAccess(issue.getProject());
+        projectService.verifyProjectContributorAccess(issue.getProject());
         User assignee = userService.findUserOrThrow(request.assigneeId());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         String prevAssignee = issue.getAssignee() != null ? issue.getAssignee().getUsername() : "Unassigned";
@@ -236,7 +236,7 @@ public class IssueService {
     @Transactional
     public IssueResponse updateIssueStatus(Long id, IssueStatusUpdateRequest request) {
         Issue issue = findIssueOrThrow(id);
-        projectService.verifyProjectMemberAccess(issue.getProject());
+        projectService.verifyProjectContributorAccess(issue.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         IssueStatus previous = issue.getStatus();
 
@@ -253,6 +253,7 @@ public class IssueService {
     @Transactional
     public IssueResponse updateIssuePriority(Long id, IssuePriorityUpdateRequest request) {
         Issue issue = findIssueOrThrow(id);
+        projectService.verifyProjectContributorAccess(issue.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         Priority previous = issue.getPriority();
 
@@ -269,7 +270,7 @@ public class IssueService {
     @Transactional
     public void deleteIssue(Long id) {
         Issue issue = findIssueOrThrow(id);
-        projectService.verifyProjectMemberAccess(issue.getProject());
+        projectService.verifyProjectContributorAccess(issue.getProject());
         Project project = issue.getProject();
         String key = issue.getIssueKey();
         issueRepository.delete(issue);

@@ -83,6 +83,7 @@ public class ReportService {
         }
 
         Project project = projectService.findProjectOrThrow(request.projectId());
+        projectService.verifyProjectManagementAccess(project);
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         Instant startInstant = request.periodStart().atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -139,19 +140,23 @@ public class ReportService {
 
     @Transactional(readOnly = true)
     public PagedResponse<ReportResponse> getReportsByProject(Long projectId, Pageable pageable) {
-        projectService.findProjectOrThrow(projectId);
+        Project project = projectService.findProjectOrThrow(projectId);
+        projectService.verifyProjectMemberAccess(project);
         Page<Report> page = reportRepository.findByProjectId(projectId, pageable);
         return PagedResponse.from(page, mapper::toReportResponse);
     }
 
     @Transactional(readOnly = true)
     public ReportResponse getReportById(Long id) {
-        return mapper.toReportResponse(findReportOrThrow(id));
+        Report report = findReportOrThrow(id);
+        projectService.verifyProjectMemberAccess(report.getProject());
+        return mapper.toReportResponse(report);
     }
 
     @Transactional(readOnly = true)
     public String exportReportAsCsv(Long id) {
         Report report = findReportOrThrow(id);
+        projectService.verifyProjectMemberAccess(report.getProject());
         Project project = report.getProject();
         Instant startInstant = report.getPeriodStart().atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant endInstant = report.getPeriodEnd().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().minusMillis(1);

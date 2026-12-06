@@ -56,7 +56,7 @@ public class TaskService {
     @Transactional
     public TaskResponse createTask(TaskCreateRequest request) {
         Project project = projectService.findProjectOrThrow(request.projectId());
-        projectService.verifyProjectMemberAccess(project);
+        projectService.verifyProjectContributorAccess(project);
         Issue linkedIssue = resolveProjectIssue(project, request.issueId());
         User creator = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         User assignee = request.assigneeId() != null ? userService.findUserOrThrow(request.assigneeId()) : null;
@@ -161,7 +161,7 @@ public class TaskService {
     @Transactional
     public TaskResponse updateTask(Long id, TaskUpdateRequest request) {
         Task task = findTaskOrThrow(id);
-        projectService.verifyProjectMemberAccess(task.getProject());
+        projectService.verifyProjectContributorAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         task.setIssue(resolveProjectIssue(task.getProject(), request.issueId()));
@@ -186,7 +186,7 @@ public class TaskService {
     @Transactional
     public TaskResponse assignTask(Long id, TaskAssignRequest request) {
         Task task = findTaskOrThrow(id);
-        projectService.verifyProjectMemberAccess(task.getProject());
+        projectService.verifyProjectContributorAccess(task.getProject());
         User assignee = userService.findUserOrThrow(request.assigneeId());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
@@ -201,7 +201,7 @@ public class TaskService {
     @Transactional
     public TaskResponse updateTaskStatus(Long id, TaskStatusUpdateRequest request) {
         Task task = findTaskOrThrow(id);
-        projectService.verifyProjectMemberAccess(task.getProject());
+        projectService.verifyProjectContributorAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         TaskStatus previous = task.getStatus();
 
@@ -220,7 +220,7 @@ public class TaskService {
     @Transactional
     public TaskResponse updateTaskDeadline(Long id, TaskDeadlineUpdateRequest request) {
         Task task = findTaskOrThrow(id);
-        projectService.verifyProjectMemberAccess(task.getProject());
+        projectService.verifyProjectContributorAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
 
         task.setDueDate(request.dueDate());
@@ -235,7 +235,7 @@ public class TaskService {
     @Transactional
     public void deleteTask(Long id) {
         Task task = findTaskOrThrow(id);
-        projectService.verifyProjectMemberAccess(task.getProject());
+        projectService.verifyProjectContributorAccess(task.getProject());
         Project project = task.getProject();
         String title = task.getTitle();
         taskRepository.delete(task);

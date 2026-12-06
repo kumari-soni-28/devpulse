@@ -1,15 +1,19 @@
 package com.devpulse.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.Immutable;
 
 @Entity
+@Immutable
 @Table(
     name = "activity_logs",
     indexes = {
         @Index(name = "idx_activity_logs_project_id", columnList = "project_id"),
         @Index(name = "idx_activity_logs_user_id", columnList = "user_id"),
         @Index(name = "idx_activity_logs_entity", columnList = "entity_type, entity_id"),
-        @Index(name = "idx_activity_logs_created_at", columnList = "created_at")
+        @Index(name = "idx_activity_logs_created_at", columnList = "created_at"),
+        @Index(name = "idx_activity_logs_entity_action_created", columnList = "entity_type, action, created_at"),
+        @Index(name = "idx_activity_logs_user_created", columnList = "user_id, created_at")
     }
 )
 public class ActivityLog extends BaseEntity {

@@ -1,9 +1,12 @@
 package com.devpulse.exception;
 
+import com.devpulse.security.SecurityUtils;
+import com.devpulse.service.ActivityLogService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,6 +28,9 @@ import java.util.Map;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @Autowired(required = false)
+    private ActivityLogService activityLogService;
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
@@ -49,11 +55,34 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({ForbiddenOperationException.class, AccessDeniedException.class})
     public ResponseEntity<ApiErrorResponse> handleForbidden(Exception ex, HttpServletRequest request) {
+        if (activityLogService != null) {
+            try {
+                Long actorId = null;
+                try {
+                    actorId = SecurityUtils.getCurrentUserId();
+                } catch (RuntimeException ignored) {
+                }
+                String uri = request.getRequestURI();
+                String safeReason = ex.getMessage() != null ? ex.getMessage().replaceAll("[\\r\\n\\t]+", " ") : "Access denied";
+                activityLogService.recordSecurityEvent(
+                    null,
+                    actorId,
+                    "SECURITY",
+                    actorId,
+                    "UNAUTHORIZED_ACCESS",
+                    "Blocked " + request.getMethod() + " " + uri + ": " + safeReason,
+                    "{\"path\":\"" + uri.replace("\"", "") + "\",\"method\":\"" + request.getMethod() + "\"}"
+                );
+            } catch (RuntimeException auditEx) {
+                log.debug("Unable to persist security audit log: {}", auditEx.getMessage());
+            }
+        }
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request, null);
     }
 
     @ExceptionHandler(ExternalIntegrationException.class)
     public ResponseEntity<ApiErrorResponse> handleExternalIntegration(ExternalIntegrationException ex, HttpServletRequest request) {
+        log.warn("External integration error at {}: {}", request.getRequestURI(), ex.getMessage());
         return build(HttpStatus.BAD_GATEWAY, ex.getMessage(), request, null);
     }
 

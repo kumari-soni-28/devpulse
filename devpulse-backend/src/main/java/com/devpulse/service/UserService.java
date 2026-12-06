@@ -1,6 +1,7 @@
 package com.devpulse.service;
 
 import com.devpulse.dto.request.ChangePasswordRequest;
+import com.devpulse.dto.request.UpdateAdminUserRoleRequest;
 import com.devpulse.dto.request.UpdateProfileRequest;
 import com.devpulse.dto.request.UpdateUserRolesRequest;
 import com.devpulse.dto.response.PagedResponse;
@@ -127,7 +128,17 @@ public class UserService {
 
     @Transactional
     public UserResponse updateUserRoles(Long userId, UpdateUserRolesRequest request) {
+        if (request.roles() == null || request.roles().isEmpty()) {
+            throw new BadRequestException("At least one role must be specified");
+        }
         User targetUser = findUserOrThrow(userId);
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        if (currentUserId.equals(userId) && !request.roles().contains(RoleName.ADMIN)) {
+            throw new BadRequestException("Administrators cannot remove their own ADMIN role");
+        }
+        Set<String> previousRoleNames = targetUser.getRoles().stream()
+            .map(r -> r.getName().name())
+            .collect(java.util.stream.Collectors.toSet());
         Set<Role> resolvedRoles = new HashSet<>();
         for (RoleName roleName : request.roles()) {
             Role role = roleRepository.findByName(roleName)
@@ -137,9 +148,38 @@ public class UserService {
         targetUser.setRoles(resolvedRoles);
         User updated = userRepository.save(targetUser);
 
-        User actor = findUserOrThrow(SecurityUtils.getCurrentUserId());
+        User actor = findUserOrThrow(currentUserId);
         activityLogService.record(null, actor, "USER", updated.getId(), "ROLES_UPDATED",
-            "Updated roles for user " + updated.getUsername() + " to " + request.roles(), null);
+            "Updated roles for user " + updated.getUsername() + " from " + previousRoleNames + " to " + request.roles(),
+            "{\"targetUserId\":" + updated.getId() + ",\"targetUsername\":\"" + updated.getUsername() + "\"}");
+        return userMapper.toResponse(updated);
+    }
+
+    @Transactional
+    public UserResponse updateUserRole(Long userId, UpdateAdminUserRoleRequest request) {
+        Set<RoleName> resolved = request.resolveRoles();
+        if (resolved.isEmpty()) {
+            throw new BadRequestException("At least one valid role is required");
+        }
+        return updateUserRoles(userId, new UpdateUserRolesRequest(resolved));
+    }
+
+    @Transactional
+    public UserResponse updateUserStatus(Long userId, boolean active) {
+        User targetUser = findUserOrThrow(userId);
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        if (currentUserId.equals(userId) && !active) {
+            throw new BadRequestException("You cannot deactivate your own active administrator account");
+        }
+        targetUser.setActive(active);
+        User updated = userRepository.save(targetUser);
+
+        User actor = findUserOrThrow(currentUserId);
+        String action = active ? "USER_ACTIVATED" : "USER_DEACTIVATED";
+        String verb = active ? "Activated" : "Deactivated";
+        activityLogService.record(null, actor, "USER", updated.getId(), action,
+            verb + " user account " + updated.getUsername(),
+            "{\"targetUserId\":" + updated.getId() + ",\"active\":" + active + "}");
         return userMapper.toResponse(updated);
     }
 

@@ -30,10 +30,15 @@ import org.springframework.util.StringUtils;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 
 @Service
 public class ProjectService {
+
+    private static final EnumSet<ProjectRole> MANAGER_PROJECT_ROLES = EnumSet.of(
+        ProjectRole.OWNER, ProjectRole.PROJECT_MANAGER, ProjectRole.TECH_LEAD
+    );
 
     private final ProjectRepository projectRepository;
     private final ProjectMemberRepository projectMemberRepository;
@@ -111,8 +116,15 @@ public class ProjectService {
             String search,
             Pageable pageable
     ) {
+        List<Long> accessibleIds = getAccessibleProjectIdsForCurrentUser();
+        if (accessibleIds != null && accessibleIds.isEmpty()) {
+            return PagedResponse.from(Page.<Project>empty(pageable), projectMapper::toResponse);
+        }
         Specification<Project> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (accessibleIds != null) {
+                predicates.add(root.get("id").in(accessibleIds));
+            }
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
             }
@@ -152,7 +164,9 @@ public class ProjectService {
 
     @Transactional(readOnly = true)
     public ProjectResponse getProjectById(Long id) {
-        return projectMapper.toResponse(findProjectOrThrow(id));
+        Project project = findProjectOrThrow(id);
+        verifyProjectMemberAccess(project);
+        return projectMapper.toResponse(project);
     }
 
     @Transactional
@@ -206,6 +220,9 @@ public class ProjectService {
         verifyProjectManagementAccess(project);
 
         User targetUser = userService.findUserOrThrow(request.userId());
+        if (!targetUser.isActive()) {
+            throw new BadRequestException("Cannot add deactivated user '" + targetUser.getUsername() + "' to a project");
+        }
         if (projectMemberRepository.existsByProjectIdAndUserId(projectId, targetUser.getId())) {
             throw new DuplicateResourceException("User is already a member of project " + project.getProjectKey());
         }
@@ -220,14 +237,15 @@ public class ProjectService {
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         activityLogService.record(project, actor, "PROJECT_MEMBER", saved.getId(), "MEMBER_ADDED",
             "Added " + targetUser.getUsername() + " as " + request.projectRole() + " to project " + project.getProjectKey(),
-            null);
+            "{\"targetUserId\":" + targetUser.getId() + ",\"projectRole\":\"" + request.projectRole().name() + "\"}");
 
         return projectMapper.toMemberResponse(saved);
     }
 
     @Transactional(readOnly = true)
     public PagedResponse<ProjectMemberResponse> getMembers(Long projectId, Pageable pageable) {
-        findProjectOrThrow(projectId);
+        Project project = findProjectOrThrow(projectId);
+        verifyProjectMemberAccess(project);
         Page<ProjectMember> page = projectMemberRepository.findByProjectId(projectId, pageable);
         return PagedResponse.from(page, projectMapper::toMemberResponse);
     }
@@ -278,16 +296,26 @@ public class ProjectService {
     }
 
     public void verifyProjectManagementAccess(Project project) {
-        Long currentUserId = SecurityUtils.getCurrentUserId();
-        boolean isPrivileged = SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER");
-        boolean isOwner = project.getOwner().getId().equals(currentUserId);
-        if (!isPrivileged && !isOwner) {
-            throw new ForbiddenOperationException("Insufficient permissions to manage project " + project.getProjectKey());
+        if (SecurityUtils.hasRole("ADMIN")) {
+            return;
         }
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isOwner = project.getOwner() != null && project.getOwner().getId().equals(currentUserId);
+        if (isOwner) {
+            return;
+        }
+        if (SecurityUtils.hasRole("PROJECT_MANAGER")) {
+            ProjectMember membership = projectMemberRepository.findByProjectIdAndUserId(project.getId(), currentUserId)
+                .orElse(null);
+            if (membership != null && MANAGER_PROJECT_ROLES.contains(membership.getProjectRole())) {
+                return;
+            }
+        }
+        throw new ForbiddenOperationException("Insufficient permissions to manage project " + project.getProjectKey());
     }
 
     public void verifyProjectMemberAccess(Project project) {
-        if (SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER")) {
+        if (SecurityUtils.hasRole("ADMIN")) {
             return;
         }
         Long currentUserId = SecurityUtils.getCurrentUserId();
@@ -298,8 +326,25 @@ public class ProjectService {
         throw new ForbiddenOperationException("You do not have membership access to project " + project.getProjectKey());
     }
 
+    public void verifyProjectContributorAccess(Project project) {
+        verifyProjectMemberAccess(project);
+        if (SecurityUtils.hasRole("ADMIN")) {
+            return;
+        }
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isOwner = project.getOwner() != null && project.getOwner().getId().equals(currentUserId);
+        if (isOwner) {
+            return;
+        }
+        ProjectMember member = projectMemberRepository.findByProjectIdAndUserId(project.getId(), currentUserId)
+            .orElse(null);
+        if (member != null && member.getProjectRole() == ProjectRole.VIEWER) {
+            throw new ForbiddenOperationException("Viewers have read-only access to project " + project.getProjectKey());
+        }
+    }
+
     public List<Long> getAccessibleProjectIdsForCurrentUser() {
-        if (SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("PROJECT_MANAGER")) {
+        if (SecurityUtils.hasRole("ADMIN")) {
             return null;
         }
         Long currentUserId = SecurityUtils.getCurrentUserId();

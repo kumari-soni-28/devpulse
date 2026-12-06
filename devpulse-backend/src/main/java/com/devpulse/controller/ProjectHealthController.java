@@ -21,17 +21,17 @@ public class ProjectHealthController {
 
     @GetMapping
     public ResponseEntity<ProjectHealthResponse> getProjectHealth(@PathVariable Long projectId) {
-        return ResponseEntity.ok(projectHealthService.evaluateProjectHealth(projectId));
+        return ResponseEntity.ok(projectHealthService.evaluateProjectHealthAuthorized(projectId));
     }
 
     @PostMapping("/snapshot")
     @PreAuthorize("hasAnyRole('ADMIN', 'PROJECT_MANAGER')")
     public ResponseEntity<ProjectHealthResponse> captureSnapshot(@PathVariable Long projectId) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(projectHealthService.captureSnapshot(projectId));
+        return ResponseEntity.status(HttpStatus.CREATED).body(projectHealthService.captureSnapshotAuthorized(projectId));
     }
 
     @GetMapping("/history")
     public ResponseEntity<List<ProjectHealthResponse.HealthHistoryPoint>> getHistory(@PathVariable Long projectId) {
-        return ResponseEntity.ok(projectHealthService.getHealthHistory(projectId));
+        return ResponseEntity.ok(projectHealthService.getHealthHistoryAuthorized(projectId));
     }
 }

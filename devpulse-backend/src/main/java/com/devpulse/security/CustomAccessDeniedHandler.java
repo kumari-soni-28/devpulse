@@ -1,9 +1,11 @@
 package com.devpulse.security;
 
 import com.devpulse.exception.ApiErrorResponse;
+import com.devpulse.service.ActivityLogService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
@@ -17,9 +19,16 @@ import java.time.Instant;
 public class CustomAccessDeniedHandler implements AccessDeniedHandler {
 
     private final ObjectMapper objectMapper;
+    private final ActivityLogService activityLogService;
 
     public CustomAccessDeniedHandler(ObjectMapper objectMapper) {
+        this(objectMapper, null);
+    }
+
+    @Autowired
+    public CustomAccessDeniedHandler(ObjectMapper objectMapper, ActivityLogService activityLogService) {
         this.objectMapper = objectMapper;
+        this.activityLogService = activityLogService;
     }
 
     @Override
@@ -28,6 +37,26 @@ public class CustomAccessDeniedHandler implements AccessDeniedHandler {
             HttpServletResponse response,
             AccessDeniedException accessDeniedException
     ) throws IOException {
+        if (activityLogService != null) {
+            try {
+                Long actorId = null;
+                try {
+                    actorId = SecurityUtils.getCurrentUserId();
+                } catch (RuntimeException ignored) {
+                }
+                String uri = request.getRequestURI();
+                activityLogService.recordSecurityEvent(
+                    null,
+                    actorId,
+                    "SECURITY",
+                    actorId,
+                    "UNAUTHORIZED_ACCESS",
+                    "Blocked " + request.getMethod() + " " + uri + ": insufficient privileges",
+                    "{\"path\":\"" + uri.replace("\"", "") + "\",\"method\":\"" + request.getMethod() + "\"}"
+                );
+            } catch (RuntimeException ignored) {
+            }
+        }
         response.setStatus(HttpStatus.FORBIDDEN.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         ApiErrorResponse error = new ApiErrorResponse(

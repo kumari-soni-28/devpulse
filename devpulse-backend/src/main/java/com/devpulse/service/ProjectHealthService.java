@@ -56,6 +56,27 @@ public class ProjectHealthService {
     }
 
     @Transactional(readOnly = true)
+    public ProjectHealthResponse evaluateProjectHealthAuthorized(Long projectId) {
+        Project project = projectService.findProjectOrThrow(projectId);
+        projectService.verifyProjectMemberAccess(project);
+        return evaluateProjectHealth(projectId);
+    }
+
+    @Transactional
+    public ProjectHealthResponse captureSnapshotAuthorized(Long projectId) {
+        Project project = projectService.findProjectOrThrow(projectId);
+        projectService.verifyProjectManagementAccess(project);
+        return captureSnapshot(projectId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ProjectHealthResponse.HealthHistoryPoint> getHealthHistoryAuthorized(Long projectId) {
+        Project project = projectService.findProjectOrThrow(projectId);
+        projectService.verifyProjectMemberAccess(project);
+        return getHealthHistory(projectId);
+    }
+
+    @Transactional(readOnly = true)
     public ProjectHealthResponse evaluateProjectHealth(Long projectId) {
         Project project = projectService.findProjectOrThrow(projectId);
         EvaluationResult result = evaluate(project);
