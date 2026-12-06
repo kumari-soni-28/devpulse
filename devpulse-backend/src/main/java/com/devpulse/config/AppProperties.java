@@ -13,6 +13,7 @@ public class AppProperties {
     private final Security security = new Security();
     private final GitHub github = new GitHub();
     private final Health health = new Health();
+    private final SonarQube sonarqube = new SonarQube();
 
     public Security getSecurity() {
         return security;
@@ -24,6 +25,10 @@ public class AppProperties {
 
     public Health getHealth() {
         return health;
+    }
+
+    public SonarQube getSonarqube() {
+        return sonarqube;
     }
 
     public static class Security {
@@ -245,6 +250,72 @@ public class AppProperties {
 
         public void setSnapshotPeriodHours(int snapshotPeriodHours) {
             this.snapshotPeriodHours = snapshotPeriodHours;
+        }
+    }
+
+    public static class SonarQube {
+        private String url = "";
+        private String token = "";
+        private String organization = "";
+        private boolean autoSyncEnabled = false;
+        private long syncIntervalMs = 1800000L;
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 15000;
+
+        public String getUrl() {
+            return url;
+        }
+
+        public void setUrl(String url) {
+            this.url = url;
+        }
+
+        public String getToken() {
+            return token;
+        }
+
+        public void setToken(String token) {
+            this.token = token;
+        }
+
+        public String getOrganization() {
+            return organization;
+        }
+
+        public void setOrganization(String organization) {
+            this.organization = organization;
+        }
+
+        public boolean isAutoSyncEnabled() {
+            return autoSyncEnabled;
+        }
+
+        public void setAutoSyncEnabled(boolean autoSyncEnabled) {
+            this.autoSyncEnabled = autoSyncEnabled;
+        }
+
+        public long getSyncIntervalMs() {
+            return syncIntervalMs;
+        }
+
+        public void setSyncIntervalMs(long syncIntervalMs) {
+            this.syncIntervalMs = syncIntervalMs;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
         }
     }
 }

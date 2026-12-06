@@ -13,8 +13,14 @@ import RepositoryDetailsPage from './pages/RepositoryDetailsPage';
 import IssuesPage from './pages/IssuesPage';
 import TasksPage from './pages/TasksPage';
 import DevelopersPage from './pages/DevelopersPage';
+import TeamManagementPage from './pages/TeamManagementPage';
+import AdminUsersPage from './pages/AdminUsersPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import ReportsPage from './pages/ReportsPage';
+import CodeQualityDashboardPage from './pages/CodeQualityDashboardPage';
+import CodeIssuesPage from './pages/CodeIssuesPage';
+import TechnicalDebtPage from './pages/TechnicalDebtPage';
+import QualitySettingsPage from './pages/QualitySettingsPage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
 
@@ -43,8 +49,21 @@ export default function App() {
               <Route path="/issues" element={<IssuesPage />} />
               <Route path="/tasks" element={<TasksPage />} />
               <Route path="/developers" element={<DevelopersPage />} />
+              <Route path="/team" element={<TeamManagementPage />} />
+              <Route
+                path="/admin/users"
+                element={
+                  <ProtectedRoute allowedRoles={['ADMIN']}>
+                    <AdminUsersPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/quality" element={<CodeQualityDashboardPage />} />
+              <Route path="/quality/issues" element={<CodeIssuesPage />} />
+              <Route path="/quality/debt" element={<TechnicalDebtPage />} />
+              <Route path="/quality/settings" element={<QualitySettingsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
