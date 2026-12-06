@@ -99,3 +99,35 @@ export const reportApi = {
 export const activityApi = {
   list: (params) => axiosClient.get('/activity-logs', { params }).then((r) => r.data),
 };
+
+export const teamApi = {
+  listMembers: (params) => axiosClient.get('/team/members', { params }).then((r) => r.data),
+};
+
+export const adminApi = {
+  listUsers: (params) => axiosClient.get('/admin/users', { params }).then((r) => r.data),
+  updateUserRole: (id, payload) => axiosClient.put(`/admin/users/${id}/role`, payload).then((r) => r.data),
+  updateUserStatus: (id, active) => axiosClient.patch(`/admin/users/${id}/status`, { active }).then((r) => r.data),
+};
+
+export const qualityApi = {
+  getDashboard: (params) => axiosClient.get('/quality/dashboard', { params }).then((r) => r.data),
+  getIntegration: (projectId) => axiosClient.get(`/quality/projects/${projectId}/integration`).then((r) => r.data),
+  configureIntegration: (projectId, payload) =>
+    axiosClient.put(`/quality/projects/${projectId}/integration`, payload).then((r) => r.data),
+  syncSonarQube: (projectId) => axiosClient.post(`/quality/projects/${projectId}/sync/sonarqube`).then((r) => r.data),
+  importStaticAnalysis: (payload) => axiosClient.post('/quality/analyses/import', payload).then((r) => r.data),
+  getIssues: (params) => axiosClient.get('/quality/issues', { params }).then((r) => r.data),
+  getIssueDetails: (id) => axiosClient.get(`/quality/issues/${id}`).then((r) => r.data),
+  assignIssue: (id, assigneeId) => axiosClient.patch(`/quality/issues/${id}/assign`, { assigneeId }).then((r) => r.data),
+  updateIssueStatus: (id, payload) => axiosClient.patch(`/quality/issues/${id}/status`, payload).then((r) => r.data),
+  getDebtSummary: (params) => axiosClient.get('/quality/debt/summary', { params }).then((r) => r.data),
+  getDebtRecords: (params) => axiosClient.get('/quality/debt/records', { params }).then((r) => r.data),
+  createDebtRecord: (payload) => axiosClient.post('/quality/debt/records', payload).then((r) => r.data),
+  assignDebtRecord: (id, assigneeId) =>
+    axiosClient.patch(`/quality/debt/records/${id}/assign`, { assigneeId }).then((r) => r.data),
+  updateDebtRecord: (id, payload) => axiosClient.patch(`/quality/debt/records/${id}/status`, payload).then((r) => r.data),
+  getQualityGate: (projectId) => axiosClient.get(`/quality/projects/${projectId}/quality-gate`).then((r) => r.data),
+  updateQualityGate: (projectId, payload) =>
+    axiosClient.put(`/quality/projects/${projectId}/quality-gate`, payload).then((r) => r.data),
+};
