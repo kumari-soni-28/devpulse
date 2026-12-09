@@ -16,6 +16,9 @@ public class AppProperties {
     private final SonarQube sonarqube = new SonarQube();
     private final Workload workload = new Workload();
     private final Notifications notifications = new Notifications();
+    private final Ai ai = new Ai();
+    private final SecurityMonitoring securityMonitoring = new SecurityMonitoring();
+    private final Reports reports = new Reports();
 
     public Security getSecurity() {
         return security;
@@ -39,6 +42,18 @@ public class AppProperties {
 
     public Notifications getNotifications() {
         return notifications;
+    }
+
+    public Ai getAi() {
+        return ai;
+    }
+
+    public SecurityMonitoring getSecurityMonitoring() {
+        return securityMonitoring;
+    }
+
+    public Reports getReports() {
+        return reports;
     }
 
     public static class Security {
@@ -368,6 +383,141 @@ public class AppProperties {
 
         public void setOverdueScanIntervalMs(long overdueScanIntervalMs) {
             this.overdueScanIntervalMs = overdueScanIntervalMs;
+        }
+    }
+
+    public static class Ai {
+        private boolean enabled = true;
+        private String provider = "openai-compatible";
+        private String baseUrl = "https://api.openai.com/v1";
+        private String apiKey = "";
+        private String model = "gpt-4o-mini";
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 25000;
+        private int maxDiffChars = 32000;
+        private int maxRequestsPerHour = 20;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
+
+        public int getMaxDiffChars() {
+            return maxDiffChars;
+        }
+
+        public void setMaxDiffChars(int maxDiffChars) {
+            this.maxDiffChars = maxDiffChars;
+        }
+
+        public int getMaxRequestsPerHour() {
+            return maxRequestsPerHour;
+        }
+
+        public void setMaxRequestsPerHour(int maxRequestsPerHour) {
+            this.maxRequestsPerHour = maxRequestsPerHour;
+        }
+    }
+
+    public static class SecurityMonitoring {
+        private int failedLoginAlertThreshold = 3;
+        private long failedLoginWindowSeconds = 300L;
+        private long alertDedupWindowSeconds = 900L;
+        private int retentionDays = 90;
+
+        public int getFailedLoginAlertThreshold() {
+            return failedLoginAlertThreshold;
+        }
+
+        public void setFailedLoginAlertThreshold(int failedLoginAlertThreshold) {
+            this.failedLoginAlertThreshold = failedLoginAlertThreshold;
+        }
+
+        public long getFailedLoginWindowSeconds() {
+            return failedLoginWindowSeconds;
+        }
+
+        public void setFailedLoginWindowSeconds(long failedLoginWindowSeconds) {
+            this.failedLoginWindowSeconds = failedLoginWindowSeconds;
+        }
+
+        public long getAlertDedupWindowSeconds() {
+            return alertDedupWindowSeconds;
+        }
+
+        public void setAlertDedupWindowSeconds(long alertDedupWindowSeconds) {
+            this.alertDedupWindowSeconds = alertDedupWindowSeconds;
+        }
+
+        public int getRetentionDays() {
+            return retentionDays;
+        }
+
+        public void setRetentionDays(int retentionDays) {
+            this.retentionDays = retentionDays;
+        }
+    }
+
+    public static class Reports {
+        private int maxRowsPerExport = 500;
+
+        public int getMaxRowsPerExport() {
+            return maxRowsPerExport;
+        }
+
+        public void setMaxRowsPerExport(int maxRowsPerExport) {
+            this.maxRowsPerExport = maxRowsPerExport;
         }
     }
 }

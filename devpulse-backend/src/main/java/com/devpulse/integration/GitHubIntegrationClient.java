@@ -103,6 +103,41 @@ public class GitHubIntegrationClient {
         }
     }
 
+    public PullRequestDiffPayload fetchPullRequestDiff(String fullName, int prNumber, String userAccessToken) {
+        String effectiveToken = resolveToken(userAccessToken);
+        try {
+            JsonNode prNode = getJson("/repos/" + fullName + "/pulls/" + prNumber, effectiveToken);
+            if (prNode == null || prNode.isNull()) {
+                throw new ExternalIntegrationException("GitHub pull request #" + prNumber + " not found in " + fullName);
+            }
+            JsonNode filesNode = getJson("/repos/" + fullName + "/pulls/" + prNumber + "/files?per_page=30", effectiveToken);
+            List<PullRequestDiffFile> files = new ArrayList<>();
+            if (filesNode != null && filesNode.isArray()) {
+                for (JsonNode file : filesNode) {
+                    files.add(new PullRequestDiffFile(
+                        file.path("filename").asText(),
+                        file.path("status").asText("modified"),
+                        file.path("additions").asInt(0),
+                        file.path("deletions").asInt(0),
+                        nullableText(file.path("patch"))
+                    ));
+                }
+            }
+            return new PullRequestDiffPayload(
+                prNumber,
+                prNode.path("title").asText("PR #" + prNumber),
+                truncate(nullableText(prNode.path("body")), 2000),
+                prNode.path("head").path("ref").asText("unknown"),
+                prNode.path("base").path("ref").asText("main"),
+                files
+            );
+        } catch (ExternalIntegrationException ex) {
+            throw ex;
+        } catch (RestClientException ex) {
+            throw translateTransportException("Failed to fetch pull request diff from GitHub API", ex);
+        }
+    }
+
     public OAuthTokenExchangeResult exchangeCodeForToken(String code) {
         String clientId = appProperties.getGithub().getClientId();
         String clientSecret = appProperties.getGithub().getClientSecret();
@@ -594,4 +629,15 @@ public class GitHubIntegrationClient {
     public record OAuthTokenExchangeResult(String accessToken, String scope) {}
 
     public record GitHubUserProfile(long id, String login, String avatarUrl) {}
+
+    public record PullRequestDiffFile(String filename, String status, int additions, int deletions, String patch) {}
+
+    public record PullRequestDiffPayload(
+            int prNumber,
+            String title,
+            String description,
+            String sourceBranch,
+            String targetBranch,
+            List<PullRequestDiffFile> files
+    ) {}
 }

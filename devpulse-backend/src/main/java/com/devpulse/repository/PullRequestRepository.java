@@ -39,4 +39,15 @@ public interface PullRequestRepository extends JpaRepository<PullRequest, Long> 
            "p.additions, p.deletions, p.reviewCommentsCount, p.author.id " +
            "FROM PullRequest p WHERE (:projectId IS NULL OR p.repository.project.id = :projectId)")
     List<Object[]> findPrAnalyticsProjections(@Param("projectId") Long projectId);
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"repository", "repository.project", "author"})
+    @Query("SELECT p FROM PullRequest p WHERE " +
+           "(:filterByProjects = false OR p.repository.project.id IN :projectIds) " +
+           "AND (:projectId IS NULL OR p.repository.project.id = :projectId)")
+    Page<PullRequest> findAccessiblePullRequests(
+            @Param("filterByProjects") boolean filterByProjects,
+            @Param("projectIds") java.util.Collection<Long> projectIds,
+            @Param("projectId") Long projectId,
+            Pageable pageable
+    );
 }

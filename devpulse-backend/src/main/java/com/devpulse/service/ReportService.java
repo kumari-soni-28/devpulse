@@ -12,8 +12,11 @@ import com.devpulse.exception.ResourceNotFoundException;
 import com.devpulse.mapper.ActivityAndReportMapper;
 import com.devpulse.repository.*;
 import com.devpulse.security.SecurityUtils;
+import com.devpulse.service.report.PdfReportGenerator;
+import com.devpulse.service.report.ReportDatasetService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -47,6 +50,7 @@ public class ReportService {
     private final ActivityLogService activityLogService;
     private final ActivityAndReportMapper mapper;
     private final ObjectMapper objectMapper;
+    private final ReportDatasetService reportDatasetService;
 
     public ReportService(
             ReportRepository reportRepository,
@@ -62,6 +66,27 @@ public class ReportService {
             ActivityAndReportMapper mapper,
             ObjectMapper objectMapper
     ) {
+        this(reportRepository, commitRepository, pullRequestRepository, issueRepository,
+            taskRepository, repositoryEntityRepository, projectService, userService,
+            projectHealthService, activityLogService, mapper, objectMapper, null);
+    }
+
+    @Autowired
+    public ReportService(
+            ReportRepository reportRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            TaskRepository taskRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            ProjectService projectService,
+            UserService userService,
+            ProjectHealthService projectHealthService,
+            ActivityLogService activityLogService,
+            ActivityAndReportMapper mapper,
+            ObjectMapper objectMapper,
+            ReportDatasetService reportDatasetService
+    ) {
         this.reportRepository = reportRepository;
         this.commitRepository = commitRepository;
         this.pullRequestRepository = pullRequestRepository;
@@ -74,6 +99,7 @@ public class ReportService {
         this.activityLogService = activityLogService;
         this.mapper = mapper;
         this.objectMapper = objectMapper;
+        this.reportDatasetService = reportDatasetService;
     }
 
     @Transactional
@@ -211,6 +237,43 @@ public class ReportService {
         }
 
         return sb.toString();
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportReportAsPdf(Long id) {
+        Report report = findReportOrThrow(id);
+        projectService.verifyProjectMemberAccess(report.getProject());
+        if (reportDatasetService != null) {
+            return reportDatasetService.exportPersistedPdf(report);
+        }
+        return new PdfReportGenerator().generatePdf(new com.devpulse.dto.response.ReportPreviewResponse(
+            report.getTitle(),
+            report.getReportType(),
+            report.getProject().getId(),
+            report.getProject().getProjectKey(),
+            report.getProject().getName(),
+            null,
+            null,
+            report.getPeriodStart(),
+            report.getPeriodEnd(),
+            report.getGeneratedBy().getUsername(),
+            report.getGeneratedAt(),
+            List.of(
+                new com.devpulse.dto.response.ReportPreviewResponse.MetricCard("Commits", String.valueOf(report.getTotalCommits())),
+                new com.devpulse.dto.response.ReportPreviewResponse.MetricCard("Pull Requests", String.valueOf(report.getTotalPullRequests())),
+                new com.devpulse.dto.response.ReportPreviewResponse.MetricCard("Open Issues", String.valueOf(report.getOpenIssuesCount())),
+                new com.devpulse.dto.response.ReportPreviewResponse.MetricCard("Tasks Done", String.valueOf(report.getCompletedTasksCount()))
+            ),
+            List.of(),
+            List.of("Metric", "Value"),
+            List.of(
+                List.of("Merged Pull Requests", String.valueOf(report.getMergedPullRequests())),
+                List.of("Resolved Issues", String.valueOf(report.getResolvedIssuesCount())),
+                List.of("Overdue Tasks", String.valueOf(report.getOverdueTasksCount()))
+            ),
+            false,
+            3
+        ));
     }
 
     private boolean isWithinPeriod(Instant timestamp, Instant startInstant, Instant endInstant) {

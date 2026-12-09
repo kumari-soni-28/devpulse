@@ -2,6 +2,7 @@ package com.devpulse.exception;
 
 import com.devpulse.security.SecurityUtils;
 import com.devpulse.service.ActivityLogService;
+import com.devpulse.service.SecurityMonitoringService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -31,6 +32,9 @@ public class GlobalExceptionHandler {
 
     @Autowired(required = false)
     private ActivityLogService activityLogService;
+
+    @Autowired(required = false)
+    private SecurityMonitoringService securityMonitoringService;
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
@@ -77,6 +81,23 @@ public class GlobalExceptionHandler {
                 log.debug("Unable to persist security audit log: {}", auditEx.getMessage());
             }
         }
+        if (securityMonitoringService != null) {
+            Long actorId = null;
+            String actorUsername = null;
+            try {
+                actorId = SecurityUtils.getCurrentUserId();
+                actorUsername = SecurityUtils.getCurrentUsername();
+            } catch (RuntimeException ignored) {
+            }
+            securityMonitoringService.recordUnauthorizedAccess(
+                actorId,
+                actorUsername,
+                request.getRemoteAddr(),
+                request.getMethod(),
+                request.getRequestURI(),
+                ex.getMessage()
+            );
+        }
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request, null);
     }
 
@@ -84,6 +105,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleExternalIntegration(ExternalIntegrationException ex, HttpServletRequest request) {
         log.warn("External integration error at {}: {}", request.getRequestURI(), ex.getMessage());
         return build(HttpStatus.BAD_GATEWAY, ex.getMessage(), request, null);
+    }
+
+    @ExceptionHandler(AiProviderUnavailableException.class)
+    public ResponseEntity<ApiErrorResponse> handleAiUnavailable(AiProviderUnavailableException ex, HttpServletRequest request) {
+        log.warn("AI provider unavailable at {}: {}", request.getRequestURI(), ex.getMessage());
+        return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, null);
     }
 
     @ExceptionHandler(TooManyRequestsException.class)

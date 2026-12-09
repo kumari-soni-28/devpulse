@@ -37,6 +37,12 @@ public class AuthController {
         return ResponseEntity.ok(authService.login(request, resolveClientIp(httpRequest)));
     }
 
+    @PostMapping("/logout")
+    public ResponseEntity<java.util.Map<String, String>> logout(HttpServletRequest httpRequest) {
+        authService.logout(resolveClientIp(httpRequest));
+        return ResponseEntity.ok(java.util.Map.of("message", "Session closed"));
+    }
+
     private String resolveClientIp(HttpServletRequest request) {
         if (appProperties.getSecurity().getLoginRateLimit().isTrustProxyHeaders()) {
             String forwarded = request.getHeader("X-Forwarded-For");

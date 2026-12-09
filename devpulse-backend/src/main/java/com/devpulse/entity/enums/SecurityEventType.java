@@ -1,0 +1,16 @@
+package com.devpulse.entity.enums;
+
+public enum SecurityEventType {
+    LOGIN_SUCCESS,
+    LOGIN_FAILURE,
+    LOGOUT,
+    USER_REGISTERED,
+    PASSWORD_CHANGED,
+    LOGIN_RATE_LIMITED,
+    SUSPICIOUS_ACTIVITY,
+    UNAUTHORIZED_ACCESS,
+    ROLE_CHANGED,
+    USER_STATUS_CHANGED,
+    ADMIN_ACTION,
+    CONFIG_CHANGED
+}

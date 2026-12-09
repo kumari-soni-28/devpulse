@@ -81,6 +81,9 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
+    if (localStorage.getItem('devpulse_token') && typeof authApi.logout === 'function') {
+      Promise.resolve(authApi.logout()).catch(() => {});
+    }
     clearSession();
   };
 

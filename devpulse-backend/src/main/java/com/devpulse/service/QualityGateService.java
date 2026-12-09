@@ -6,6 +6,8 @@ import com.devpulse.entity.*;
 import com.devpulse.entity.enums.CodeIssueSeverity;
 import com.devpulse.entity.enums.CodeIssueStatus;
 import com.devpulse.entity.enums.QualityGateStatus;
+import com.devpulse.entity.enums.SecurityEventType;
+import com.devpulse.entity.enums.SecuritySeverity;
 import com.devpulse.repository.CodeIssueRepository;
 import com.devpulse.repository.CodeQualitySnapshotRepository;
 import com.devpulse.repository.QualityGateConfigurationRepository;
@@ -32,6 +34,8 @@ public class QualityGateService {
     private final ActivityLogService activityLogService;
     private final NotificationService notificationService;
 
+    @Autowired(required = false)
+    private SecurityMonitoringService securityMonitoringService;
 
     public QualityGateService(
             QualityGateConfigurationRepository qualityGateRepository,
@@ -105,6 +109,17 @@ public class QualityGateService {
             "Updated quality gate thresholds for project " + project.getProjectKey(),
             null
         );
+        if (securityMonitoringService != null) {
+            securityMonitoringService.recordAdminOrConfigEvent(
+                SecurityEventType.CONFIG_CHANGED,
+                SecuritySeverity.MEDIUM,
+                actor.getId(),
+                actor.getUsername(),
+                "quality-gate:" + project.getProjectKey(),
+                "Updated Quality Gate thresholds for project " + project.getProjectKey(),
+                "{\"projectId\":" + project.getId() + ",\"enforceSonarQualityGate\":" + config.isEnforceSonarQualityGate() + "}"
+            );
+        }
 
         QualityGateStatusResponse evaluated = evaluateProjectGateInternal(project);
         if (notificationService != null && evaluated.status() == QualityGateStatus.FAILED) {

@@ -161,3 +161,22 @@ export const sprintApi = {
     axiosClient.patch(`/sprints/tasks/${taskId}/move`, { targetSprintId }).then((r) => r.data),
   remove: (id) => axiosClient.delete(`/sprints/${id}`).then((r) => r.data),
 };
+
+export const aiReviewApi = {
+  getConfig: () => axiosClient.get('/ai-reviews/config').then((r) => r.data),
+  listPullRequests: (params) => axiosClient.get('/ai-reviews/pull-requests', { params }).then((r) => r.data),
+  triggerReview: (pullRequestId, payload = {}) =>
+    axiosClient.post(`/ai-reviews/pull-requests/${pullRequestId}`, payload).then((r) => r.data),
+  listHistory: (params) => axiosClient.get('/ai-reviews', { params }).then((r) => r.data),
+  getById: (id, params) => axiosClient.get(`/ai-reviews/${id}`, { params }).then((r) => r.data),
+  updateFindingStatus: (findingId, status) =>
+    axiosClient.patch(`/ai-reviews/findings/${findingId}/status`, { status }).then((r) => r.data),
+};
+
+export const securityApi = {
+  getOverview: (params) => axiosClient.get('/security/overview', { params }).then((r) => r.data),
+  getEvents: (params) => axiosClient.get('/security/events', { params }).then((r) => r.data),
+  getEventById: (id) => axiosClient.get(`/security/events/${id}`).then((r) => r.data),
+  getAlerts: (params) => axiosClient.get('/security/alerts', { params }).then((r) => r.data),
+  updateAlertStatus: (id, status) => axiosClient.patch(`/security/alerts/${id}/status`, { status }).then((r) => r.data),
+};

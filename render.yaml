@@ -55,6 +55,25 @@ services:
         sync: false
       - key: SONARQUBE_AUTO_SYNC_ENABLED
         value: "false"
+      - key: AI_REVIEW_ENABLED
+        value: "true"
+      - key: AI_PROVIDER
+        value: openai-compatible
+      - key: AI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: AI_MODEL
+        value: gpt-4o-mini
+      - key: AI_API_KEY
+        # Set manually in Render Dashboard if using live AI Code Review (secret, never commit)
+        sync: false
+      - key: SECURITY_FAILED_LOGIN_ALERT_THRESHOLD
+        value: "3"
+      - key: SECURITY_FAILED_LOGIN_WINDOW_SECONDS
+        value: "300"
+      - key: SECURITY_RETENTION_DAYS
+        value: "90"
+      - key: REPORT_MAX_ROWS_PER_EXPORT
+        value: "500"
 
   - type: web
     name: devpulse-frontend

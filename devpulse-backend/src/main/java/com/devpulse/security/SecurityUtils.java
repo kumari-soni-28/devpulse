@@ -22,6 +22,10 @@ public final class SecurityUtils {
         return getCurrentUserDetails().getId();
     }
 
+    public static String getCurrentUsername() {
+        return getCurrentUserDetails().getUsername();
+    }
+
     public static boolean hasRole(String roleName) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null) {

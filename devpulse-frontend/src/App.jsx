@@ -24,6 +24,8 @@ import QualitySettingsPage from './pages/QualitySettingsPage';
 import NotificationsPage from './pages/NotificationsPage';
 import TeamWorkloadPage from './pages/TeamWorkloadPage';
 import SprintsPage from './pages/SprintsPage';
+import AiCodeReviewPage from './pages/AiCodeReviewPage';
+import SecurityMonitoringPage from './pages/SecurityMonitoringPage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
 
@@ -66,10 +68,19 @@ export default function App() {
               />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/ai-reviews" element={<AiCodeReviewPage />} />
               <Route path="/quality" element={<CodeQualityDashboardPage />} />
               <Route path="/quality/issues" element={<CodeIssuesPage />} />
               <Route path="/quality/debt" element={<TechnicalDebtPage />} />
               <Route path="/quality/settings" element={<QualitySettingsPage />} />
+              <Route
+                path="/security"
+                element={
+                  <ProtectedRoute allowedRoles={['ADMIN']}>
+                    <SecurityMonitoringPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>

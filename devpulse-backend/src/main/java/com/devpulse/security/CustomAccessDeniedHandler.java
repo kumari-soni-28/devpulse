@@ -2,6 +2,7 @@ package com.devpulse.security;
 
 import com.devpulse.exception.ApiErrorResponse;
 import com.devpulse.service.ActivityLogService;
+import com.devpulse.service.SecurityMonitoringService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -20,6 +21,9 @@ public class CustomAccessDeniedHandler implements AccessDeniedHandler {
 
     private final ObjectMapper objectMapper;
     private final ActivityLogService activityLogService;
+
+    @Autowired(required = false)
+    private SecurityMonitoringService securityMonitoringService;
 
     public CustomAccessDeniedHandler(ObjectMapper objectMapper) {
         this(objectMapper, null);
@@ -56,6 +60,23 @@ public class CustomAccessDeniedHandler implements AccessDeniedHandler {
                 );
             } catch (RuntimeException ignored) {
             }
+        }
+        if (securityMonitoringService != null) {
+            Long actorId = null;
+            String actorUsername = null;
+            try {
+                actorId = SecurityUtils.getCurrentUserId();
+                actorUsername = SecurityUtils.getCurrentUsername();
+            } catch (RuntimeException ignored) {
+            }
+            securityMonitoringService.recordUnauthorizedAccess(
+                actorId,
+                actorUsername,
+                request.getRemoteAddr(),
+                request.getMethod(),
+                request.getRequestURI(),
+                "Insufficient privileges"
+            );
         }
         response.setStatus(HttpStatus.FORBIDDEN.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);

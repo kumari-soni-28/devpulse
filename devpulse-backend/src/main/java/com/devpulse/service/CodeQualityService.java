@@ -61,6 +61,8 @@ public class CodeQualityService {
     private final ObjectMapper objectMapper;
     private final NotificationService notificationService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SecurityMonitoringService securityMonitoringService;
 
     public CodeQualityService(
             AnalysisIntegrationRepository integrationRepository,
@@ -196,6 +198,19 @@ public class CodeQualityService {
             "Configured " + saved.getProvider() + " integration for project " + project.getProjectKey(),
             null
         );
+        if (securityMonitoringService != null) {
+            securityMonitoringService.recordAdminOrConfigEvent(
+                com.devpulse.entity.enums.SecurityEventType.CONFIG_CHANGED,
+                com.devpulse.entity.enums.SecuritySeverity.MEDIUM,
+                actor.getId(),
+                actor.getUsername(),
+                "integration:" + project.getProjectKey(),
+                "Updated " + saved.getProvider() + " integration config for " + project.getProjectKey(),
+                "{\"projectId\":" + project.getId() + ",\"provider\":\"" + saved.getProvider()
+                    + "\",\"tokenUpdated\":" + StringUtils.hasText(request.token())
+                    + ",\"clearToken\":" + request.clearToken() + "}"
+            );
+        }
 
         return mapper.toIntegrationResponse(
             saved,

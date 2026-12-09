@@ -9,6 +9,8 @@ import com.devpulse.dto.response.UserResponse;
 import com.devpulse.entity.Role;
 import com.devpulse.entity.User;
 import com.devpulse.entity.enums.RoleName;
+import com.devpulse.entity.enums.SecurityEventType;
+import com.devpulse.entity.enums.SecuritySeverity;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.DuplicateResourceException;
 import com.devpulse.exception.ResourceNotFoundException;
@@ -39,6 +41,9 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final UserMapper userMapper;
     private final ActivityLogService activityLogService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SecurityMonitoringService securityMonitoringService;
 
     public UserService(
             UserRepository userRepository,
@@ -92,6 +97,17 @@ public class UserService {
         userRepository.save(user);
         activityLogService.record(null, user, "USER", user.getId(), "PASSWORD_CHANGED",
             "Updated account password for " + user.getUsername(), null);
+        if (securityMonitoringService != null) {
+            securityMonitoringService.recordAdminOrConfigEvent(
+                SecurityEventType.PASSWORD_CHANGED,
+                SecuritySeverity.MEDIUM,
+                user.getId(),
+                user.getUsername(),
+                "user:" + user.getId(),
+                "User @" + user.getUsername() + " changed account password",
+                null
+            );
+        }
     }
 
     @Transactional(readOnly = true)
@@ -152,6 +168,17 @@ public class UserService {
         activityLogService.record(null, actor, "USER", updated.getId(), "ROLES_UPDATED",
             "Updated roles for user " + updated.getUsername() + " from " + previousRoleNames + " to " + request.roles(),
             "{\"targetUserId\":" + updated.getId() + ",\"targetUsername\":\"" + updated.getUsername() + "\"}");
+        if (securityMonitoringService != null) {
+            securityMonitoringService.recordAdminOrConfigEvent(
+                SecurityEventType.ROLE_CHANGED,
+                SecuritySeverity.HIGH,
+                actor.getId(),
+                actor.getUsername(),
+                "user:" + updated.getId(),
+                "Updated roles for @" + updated.getUsername() + " from " + previousRoleNames + " to " + request.roles(),
+                "{\"targetUserId\":" + updated.getId() + ",\"targetUsername\":\"" + updated.getUsername() + "\"}"
+            );
+        }
         return userMapper.toResponse(updated);
     }
 
@@ -180,6 +207,17 @@ public class UserService {
         activityLogService.record(null, actor, "USER", updated.getId(), action,
             verb + " user account " + updated.getUsername(),
             "{\"targetUserId\":" + updated.getId() + ",\"active\":" + active + "}");
+        if (securityMonitoringService != null) {
+            securityMonitoringService.recordAdminOrConfigEvent(
+                SecurityEventType.USER_STATUS_CHANGED,
+                SecuritySeverity.HIGH,
+                actor.getId(),
+                actor.getUsername(),
+                "user:" + updated.getId(),
+                verb + " user account @" + updated.getUsername(),
+                "{\"targetUserId\":" + updated.getId() + ",\"active\":" + active + "}"
+            );
+        }
         return userMapper.toResponse(updated);
     }
 

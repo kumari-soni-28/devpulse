@@ -87,6 +87,23 @@ devpulse:
   notifications:
     overdue-scan-enabled: ${NOTIFICATIONS_OVERDUE_SCAN_ENABLED:true}
     overdue-scan-interval-ms: ${NOTIFICATIONS_OVERDUE_SCAN_INTERVAL_MS:1800000}
+  ai:
+    enabled: ${AI_REVIEW_ENABLED:true}
+    provider: ${AI_PROVIDER:openai-compatible}
+    base-url: ${AI_BASE_URL:https://api.openai.com/v1}
+    api-key: ${AI_API_KEY:}
+    model: ${AI_MODEL:gpt-4o-mini}
+    connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${AI_READ_TIMEOUT_MS:25000}
+    max-diff-chars: ${AI_MAX_DIFF_CHARS:32000}
+    max-requests-per-hour: ${AI_MAX_REVIEWS_PER_HOUR:20}
+  security-monitoring:
+    failed-login-alert-threshold: ${SECURITY_FAILED_LOGIN_ALERT_THRESHOLD:3}
+    failed-login-window-seconds: ${SECURITY_FAILED_LOGIN_WINDOW_SECONDS:300}
+    alert-dedup-window-seconds: ${SECURITY_ALERT_DEDUP_WINDOW_SECONDS:900}
+    retention-days: ${SECURITY_RETENTION_DAYS:90}
+  reports:
+    max-rows-per-export: ${REPORT_MAX_ROWS_PER_EXPORT:500}
 
 management:
   endpoints:
