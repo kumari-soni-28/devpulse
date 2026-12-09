@@ -3,6 +3,7 @@ import axiosClient from './axiosClient';
 export const authApi = {
   login: (payload) => axiosClient.post('/auth/login', payload).then((r) => r.data),
   register: (payload) => axiosClient.post('/auth/register', payload).then((r) => r.data),
+  logout: () => axiosClient.post('/auth/logout').then((r) => r.data),
 };
 
 export const userApi = {
@@ -92,6 +93,8 @@ export const reportApi = {
   list: (params) => axiosClient.get('/reports', { params }).then((r) => r.data),
   getById: (id) => axiosClient.get(`/reports/${id}`).then((r) => r.data),
   generate: (payload) => axiosClient.post('/reports/generate', payload).then((r) => r.data),
+  preview: (params) => axiosClient.get('/reports/preview', { params }).then((r) => r.data),
+  exportCustom: (params) => axiosClient.get('/reports/export-custom', { params, responseType: 'blob' }).then((r) => r.data),
   exportReport: (id, format = 'csv') =>
     axiosClient.get(`/reports/${id}/export`, { params: { format }, responseType: 'blob' }).then((r) => r.data),
 };
@@ -130,4 +133,31 @@ export const qualityApi = {
   getQualityGate: (projectId) => axiosClient.get(`/quality/projects/${projectId}/quality-gate`).then((r) => r.data),
   updateQualityGate: (projectId, payload) =>
     axiosClient.put(`/quality/projects/${projectId}/quality-gate`, payload).then((r) => r.data),
+};
+
+export const notificationApi = {
+  list: (params) => axiosClient.get('/notifications', { params }).then((r) => r.data),
+  getUnreadCount: () => axiosClient.get('/notifications/unread-count').then((r) => r.data),
+  markAsRead: (id) => axiosClient.patch(`/notifications/${id}/read`).then((r) => r.data),
+  markAllAsRead: () => axiosClient.patch('/notifications/read-all').then((r) => r.data),
+  dismiss: (id) => axiosClient.delete(`/notifications/${id}`).then((r) => r.data),
+};
+
+export const workloadApi = {
+  getSummary: (params) => axiosClient.get('/workload/summary', { params }).then((r) => r.data),
+};
+
+export const sprintApi = {
+  list: (params) => axiosClient.get('/sprints', { params }).then((r) => r.data),
+  getById: (id) => axiosClient.get(`/sprints/${id}`).then((r) => r.data),
+  getBoard: (id) => axiosClient.get(`/sprints/${id}/board`).then((r) => r.data),
+  getBurndown: (id) => axiosClient.get(`/sprints/${id}/burndown`).then((r) => r.data),
+  getProjectBacklog: (projectId) => axiosClient.get(`/sprints/projects/${projectId}/backlog`).then((r) => r.data),
+  create: (payload) => axiosClient.post('/sprints', payload).then((r) => r.data),
+  update: (id, payload) => axiosClient.put(`/sprints/${id}`, payload).then((r) => r.data),
+  updateStatus: (id, status) => axiosClient.patch(`/sprints/${id}/status`, { status }).then((r) => r.data),
+  assignItems: (id, payload) => axiosClient.post(`/sprints/${id}/tasks`, payload).then((r) => r.data),
+  moveTask: (taskId, targetSprintId) =>
+    axiosClient.patch(`/sprints/tasks/${taskId}/move`, { targetSprintId }).then((r) => r.data),
+  remove: (id) => axiosClient.delete(`/sprints/${id}`).then((r) => r.data),
 };

@@ -71,6 +71,19 @@ const VALUE_TO_VARIANT = {
   C: 'amber',
   D: 'rose',
   E: 'rose',
+  PLANNED: 'indigo',
+  OVERLOADED: 'rose',
+  BALANCED: 'emerald',
+  UNDERUTILIZED: 'amber',
+  INFO: 'sky',
+  WARNING: 'amber',
+  PR_REVIEW_REQUIRED: 'amber',
+  TASK_OVERDUE: 'rose',
+  TASK_ASSIGNED: 'indigo',
+  TASK_UPDATED: 'sky',
+  QUALITY_GATE_FAILED: 'rose',
+  PROJECT_UPDATE: 'emerald',
+  SPRINT_UPDATE: 'violet',
 };
 
 export default function Badge({ children, value, variant, className = '' }) {

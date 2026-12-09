@@ -17,6 +17,14 @@ public interface ProjectMemberRepository extends JpaRepository<ProjectMember, Lo
     Page<ProjectMember> findByProjectId(Long projectId, Pageable pageable);
     @EntityGraph(attributePaths = {"project", "user"})
     List<ProjectMember> findByUserIdIn(Collection<Long> userIds);
+
+    @EntityGraph(attributePaths = {"project", "user", "user.roles"})
+    List<ProjectMember> findByProjectIdIn(Collection<Long> projectIds);
+
+    @EntityGraph(attributePaths = {"project", "user", "user.roles"})
+    @Query("SELECT pm FROM ProjectMember pm")
+    List<ProjectMember> findAllWithProjectAndUser();
+
     Optional<ProjectMember> findByProjectIdAndUserId(Long projectId, Long userId);
     boolean existsByProjectIdAndUserId(Long projectId, Long userId);
     void deleteByProjectIdAndUserId(Long projectId, Long userId);

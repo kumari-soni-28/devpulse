@@ -10,6 +10,7 @@ import com.devpulse.repository.CodeIssueRepository;
 import com.devpulse.repository.CodeQualitySnapshotRepository;
 import com.devpulse.repository.QualityGateConfigurationRepository;
 import com.devpulse.security.SecurityUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,6 +30,8 @@ public class QualityGateService {
     private final ProjectService projectService;
     private final UserService userService;
     private final ActivityLogService activityLogService;
+    private final NotificationService notificationService;
+
 
     public QualityGateService(
             QualityGateConfigurationRepository qualityGateRepository,
@@ -38,19 +41,37 @@ public class QualityGateService {
             UserService userService,
             ActivityLogService activityLogService
     ) {
+        this(qualityGateRepository, snapshotRepository, codeIssueRepository, projectService, userService, activityLogService, null);
+    }
+
+    @Autowired
+    public QualityGateService(
+            QualityGateConfigurationRepository qualityGateRepository,
+            CodeQualitySnapshotRepository snapshotRepository,
+            CodeIssueRepository codeIssueRepository,
+            ProjectService projectService,
+            UserService userService,
+            ActivityLogService activityLogService,
+            NotificationService notificationService
+    ) {
         this.qualityGateRepository = qualityGateRepository;
         this.snapshotRepository = snapshotRepository;
         this.codeIssueRepository = codeIssueRepository;
         this.projectService = projectService;
         this.userService = userService;
         this.activityLogService = activityLogService;
+        this.notificationService = notificationService;
     }
 
     @Transactional(readOnly = true)
     public QualityGateStatusResponse getQualityGateStatus(Long projectId) {
         Project project = projectService.findProjectOrThrow(projectId);
         projectService.verifyProjectMemberAccess(project);
-        return evaluateProjectGateInternal(project);
+        QualityGateStatusResponse evaluated = evaluateProjectGateInternal(project);
+        if (notificationService != null && evaluated.status() == QualityGateStatus.FAILED) {
+            notificationService.notifyQualityGateFailed(project, evaluated);
+        }
+        return evaluated;
     }
 
     @Transactional
@@ -85,7 +106,11 @@ public class QualityGateService {
             null
         );
 
-        return evaluateProjectGateInternal(project);
+        QualityGateStatusResponse evaluated = evaluateProjectGateInternal(project);
+        if (notificationService != null && evaluated.status() == QualityGateStatus.FAILED) {
+            notificationService.notifyQualityGateFailed(project, evaluated);
+        }
+        return evaluated;
     }
 
     public QualityGateStatusResponse evaluateProjectGateInternal(Project project) {

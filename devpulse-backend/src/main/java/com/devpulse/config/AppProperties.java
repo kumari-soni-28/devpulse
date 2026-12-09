@@ -14,6 +14,8 @@ public class AppProperties {
     private final GitHub github = new GitHub();
     private final Health health = new Health();
     private final SonarQube sonarqube = new SonarQube();
+    private final Workload workload = new Workload();
+    private final Notifications notifications = new Notifications();
 
     public Security getSecurity() {
         return security;
@@ -29,6 +31,14 @@ public class AppProperties {
 
     public SonarQube getSonarqube() {
         return sonarqube;
+    }
+
+    public Workload getWorkload() {
+        return workload;
+    }
+
+    public Notifications getNotifications() {
+        return notifications;
     }
 
     public static class Security {
@@ -316,6 +326,48 @@ public class AppProperties {
 
         public void setReadTimeoutMs(int readTimeoutMs) {
             this.readTimeoutMs = readTimeoutMs;
+        }
+    }
+
+    public static class Workload {
+        private int overloadThreshold = 5;
+        private int underutilizedThreshold = 1;
+
+        public int getOverloadThreshold() {
+            return overloadThreshold;
+        }
+
+        public void setOverloadThreshold(int overloadThreshold) {
+            this.overloadThreshold = overloadThreshold;
+        }
+
+        public int getUnderutilizedThreshold() {
+            return underutilizedThreshold;
+        }
+
+        public void setUnderutilizedThreshold(int underutilizedThreshold) {
+            this.underutilizedThreshold = underutilizedThreshold;
+        }
+    }
+
+    public static class Notifications {
+        private boolean overdueScanEnabled = true;
+        private long overdueScanIntervalMs = 1800000L;
+
+        public boolean isOverdueScanEnabled() {
+            return overdueScanEnabled;
+        }
+
+        public void setOverdueScanEnabled(boolean overdueScanEnabled) {
+            this.overdueScanEnabled = overdueScanEnabled;
+        }
+
+        public long getOverdueScanIntervalMs() {
+            return overdueScanIntervalMs;
+        }
+
+        public void setOverdueScanIntervalMs(long overdueScanIntervalMs) {
+            this.overdueScanIntervalMs = overdueScanIntervalMs;
         }
     }
 }

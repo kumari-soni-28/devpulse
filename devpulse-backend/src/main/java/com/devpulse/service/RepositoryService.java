@@ -53,6 +53,7 @@ public class RepositoryService {
     private final IssueMapper issueMapper;
     private final ActivityLogService activityLogService;
     private final TransactionTemplate requiresNewTx;
+    private final NotificationService notificationService;
 
     public RepositoryService(
             RepositoryEntityRepository repositoryEntityRepository,
@@ -71,7 +72,28 @@ public class RepositoryService {
     ) {
         this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
             userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
-            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, null);
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, null, null);
+    }
+
+    public RepositoryService(
+            RepositoryEntityRepository repositoryEntityRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            UserRepository userRepository,
+            GitHubConnectionRepository gitHubConnectionRepository,
+            TokenEncryptionService tokenEncryptionService,
+            ProjectService projectService,
+            UserService userService,
+            GitHubIntegrationClient gitHubIntegrationClient,
+            RepositoryMapper repositoryMapper,
+            IssueMapper issueMapper,
+            ActivityLogService activityLogService,
+            PlatformTransactionManager transactionManager
+    ) {
+        this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
+            userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, transactionManager, null);
     }
 
     @Autowired
@@ -89,7 +111,8 @@ public class RepositoryService {
             RepositoryMapper repositoryMapper,
             IssueMapper issueMapper,
             ActivityLogService activityLogService,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            NotificationService notificationService
     ) {
         this.repositoryEntityRepository = repositoryEntityRepository;
         this.commitRepository = commitRepository;
@@ -104,6 +127,7 @@ public class RepositoryService {
         this.repositoryMapper = repositoryMapper;
         this.issueMapper = issueMapper;
         this.activityLogService = activityLogService;
+        this.notificationService = notificationService;
         if (transactionManager != null) {
             TransactionTemplate template = new TransactionTemplate(transactionManager);
             template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -489,7 +513,10 @@ public class RepositoryService {
             if (pr.getAuthor() == null) {
                 resolveLinkedUser(data.authorGithubLogin(), null).ifPresent(pr::setAuthor);
             }
-            pullRequestRepository.save(pr);
+            PullRequest savedPr = pullRequestRepository.save(pr);
+            if (notificationService != null && savedPr != null && savedPr.getState() == PullRequestState.OPEN) {
+                notificationService.notifyPullRequestReviewRequired(savedPr);
+            }
             count++;
         }
         return count;

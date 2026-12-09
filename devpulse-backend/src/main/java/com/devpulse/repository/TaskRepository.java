@@ -23,8 +23,27 @@ public interface TaskRepository extends JpaRepository<Task, Long>, JpaSpecificat
 
     @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee"})
     Page<Task> findByDueDateBeforeAndStatusNot(LocalDate date, TaskStatus status, Pageable pageable);
-    @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee"})
+    @EntityGraph(attributePaths = {"project", "issue", "createdBy", "assignee", "sprint"})
     Page<Task> findByProjectIdInAndDueDateBeforeAndStatusNot(List<Long> projectIds, LocalDate date, TaskStatus status, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"project", "project.owner", "assignee"})
+    @Query("SELECT t FROM Task t WHERE t.dueDate < :today AND t.status <> com.devpulse.entity.enums.TaskStatus.DONE")
+    List<Task> findOverdueTasksWithProject(@Param("today") LocalDate today);
+
+    @EntityGraph(attributePaths = {"project", "assignee", "sprint", "issue", "createdBy"})
+    @Query("SELECT t FROM Task t WHERE t.project.id IN :projectIds")
+    List<Task> findAllByProjectIdInWithRelations(@Param("projectIds") List<Long> projectIds);
+
+    @EntityGraph(attributePaths = {"project", "assignee", "sprint", "issue", "createdBy"})
+    @Query("SELECT t FROM Task t")
+    List<Task> findAllWithRelations();
+
+    @EntityGraph(attributePaths = {"project", "assignee", "sprint", "issue", "createdBy"})
+    List<Task> findBySprintIdOrderByCreatedAtDesc(Long sprintId);
+
+    @EntityGraph(attributePaths = {"project", "assignee", "sprint", "issue", "createdBy"})
+    List<Task> findByProjectIdAndSprintIsNullOrderByCreatedAtDesc(Long projectId);
+
     long countByProjectIdAndStatusAndCompletedAtBetween(Long projectId, TaskStatus status, Instant start, Instant end);
     long countByProjectIdAndDueDateBeforeAndStatusNot(Long projectId, LocalDate date, TaskStatus status);
     List<Task> findByProjectId(Long projectId);

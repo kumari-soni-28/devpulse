@@ -3,11 +3,13 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Bell,
   Bug,
   CheckSquare,
   Clock,
   FileBarChart2,
   FileWarning,
+  Flag,
   FolderGit2,
   GitBranch,
   Github,
@@ -26,6 +28,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { githubApi } from '../../api/services';
 import Badge from '../common/Badge';
+import NotificationBell from './NotificationBell';
 
 const NAV_GROUPS = [
   {
@@ -41,6 +44,8 @@ const NAV_GROUPS = [
     items: [
       { to: '/issues', label: 'Issues & Bugs', icon: Bug },
       { to: '/tasks', label: 'Tasks', icon: CheckSquare },
+      { to: '/sprints', label: 'Sprints', icon: Flag },
+      { to: '/workload', label: 'Team Workload', icon: Activity },
       { to: '/developers', label: 'Developers', icon: Users },
       { to: '/team', label: 'Team Management', icon: UserCheck },
     ],
@@ -65,6 +70,7 @@ const NAV_GROUPS = [
     label: 'Account',
     items: [
       { to: '/admin/users', label: 'User Management', icon: Shield, roles: ['ADMIN'] },
+      { to: '/notifications', label: 'Notifications', icon: Bell },
       { to: '/profile', label: 'Profile', icon: UserIcon },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
@@ -77,6 +83,9 @@ const ROUTE_TITLES = {
   '/repositories': 'Repositories',
   '/issues': 'Issues & Bugs',
   '/tasks': 'Tasks & Deadlines',
+  '/sprints': 'Agile Sprints',
+  '/workload': 'Team Workload Distribution',
+  '/notifications': 'Notification Center',
   '/developers': 'Developers',
   '/team': 'Team Management',
   '/admin/users': 'User Management',
@@ -257,6 +266,8 @@ export default function AppLayout() {
           </div>
 
           <div className="flex items-center gap-3">
+            <NotificationBell />
+
             <NavLink
               to="/settings"
               className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${

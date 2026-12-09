@@ -35,7 +35,9 @@ public class TaskMapper {
             overdue,
             task.getCompletedAt(),
             task.getCreatedAt(),
-            task.getUpdatedAt()
+            task.getUpdatedAt(),
+            task.getSprint() != null ? task.getSprint().getId() : null,
+            task.getSprint() != null ? task.getSprint().getName() : null
         );
     }
 }

@@ -9,6 +9,7 @@ import com.devpulse.dto.response.ProjectResponse;
 import com.devpulse.entity.Project;
 import com.devpulse.entity.ProjectMember;
 import com.devpulse.entity.User;
+import com.devpulse.entity.enums.NotificationType;
 import com.devpulse.entity.enums.ProjectRole;
 import com.devpulse.entity.enums.ProjectStatus;
 import com.devpulse.exception.BadRequestException;
@@ -46,6 +47,7 @@ public class ProjectService {
     private final UserService userService;
     private final ProjectMapper projectMapper;
     private final ActivityLogService activityLogService;
+    private final NotificationService notificationService;
 
     public ProjectService(
             ProjectRepository projectRepository,
@@ -54,7 +56,18 @@ public class ProjectService {
             ProjectMapper projectMapper,
             ActivityLogService activityLogService
     ) {
-        this(projectRepository, projectMemberRepository, null, userService, projectMapper, activityLogService);
+        this(projectRepository, projectMemberRepository, null, userService, projectMapper, activityLogService, null);
+    }
+
+    public ProjectService(
+            ProjectRepository projectRepository,
+            ProjectMemberRepository projectMemberRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            UserService userService,
+            ProjectMapper projectMapper,
+            ActivityLogService activityLogService
+    ) {
+        this(projectRepository, projectMemberRepository, repositoryEntityRepository, userService, projectMapper, activityLogService, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -64,7 +77,8 @@ public class ProjectService {
             RepositoryEntityRepository repositoryEntityRepository,
             UserService userService,
             ProjectMapper projectMapper,
-            ActivityLogService activityLogService
+            ActivityLogService activityLogService,
+            NotificationService notificationService
     ) {
         this.projectRepository = projectRepository;
         this.projectMemberRepository = projectMemberRepository;
@@ -72,6 +86,7 @@ public class ProjectService {
         this.userService = userService;
         this.projectMapper = projectMapper;
         this.activityLogService = activityLogService;
+        this.notificationService = notificationService;
     }
 
     @Transactional
@@ -194,6 +209,19 @@ public class ProjectService {
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
         activityLogService.record(updated, actor, "PROJECT", updated.getId(), "PROJECT_UPDATED",
             "Updated project '" + updated.getName() + "'", null);
+        if (notificationService != null) {
+            notificationService.notifyProjectUpdate(
+                updated,
+                actor,
+                NotificationType.PROJECT_UPDATE,
+                "Project updated: " + updated.getProjectKey(),
+                actor.getUsername() + " updated project '" + updated.getName() + "' (status: " + updated.getStatus() + ").",
+                "PROJECT",
+                updated.getId(),
+                "/projects/" + updated.getId(),
+                null
+            );
+        }
 
         return projectMapper.toResponse(updated);
     }
@@ -238,6 +266,19 @@ public class ProjectService {
         activityLogService.record(project, actor, "PROJECT_MEMBER", saved.getId(), "MEMBER_ADDED",
             "Added " + targetUser.getUsername() + " as " + request.projectRole() + " to project " + project.getProjectKey(),
             "{\"targetUserId\":" + targetUser.getId() + ",\"projectRole\":\"" + request.projectRole().name() + "\"}");
+        if (notificationService != null) {
+            notificationService.notifyProjectUpdate(
+                project,
+                actor,
+                NotificationType.PROJECT_UPDATE,
+                "Added to project " + project.getProjectKey(),
+                actor.getUsername() + " added you as " + request.projectRole() + " to project '" + project.getName() + "'.",
+                "PROJECT",
+                project.getId(),
+                "/projects/" + project.getId(),
+                List.of(targetUser)
+            );
+        }
 
         return projectMapper.toMemberResponse(saved);
     }

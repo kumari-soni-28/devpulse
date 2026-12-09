@@ -30,6 +30,10 @@ public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecific
     Page<Issue> findByRepositoryId(Long repositoryId, Pageable pageable);
     List<Issue> findByProjectId(Long projectId);
 
+    @EntityGraph(attributePaths = {"project", "repository", "reporter", "assignee", "resolvedBy"})
+    @Query("SELECT i FROM Issue i WHERE i.project.id = :projectId ORDER BY i.createdAt DESC")
+    List<Issue> findByProjectIdWithRelations(@Param("projectId") Long projectId);
+
     @Query("SELECT i.status, COUNT(i) FROM Issue i WHERE (:projectId IS NULL OR i.project.id = :projectId) GROUP BY i.status")
     List<Object[]> countGroupedByStatus(@Param("projectId") Long projectId);
 

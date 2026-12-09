@@ -81,6 +81,12 @@ devpulse:
     sync-interval-ms: ${SONARQUBE_SYNC_INTERVAL_MS:1800000}
     connect-timeout-ms: ${SONARQUBE_CONNECT_TIMEOUT_MS:5000}
     read-timeout-ms: ${SONARQUBE_READ_TIMEOUT_MS:15000}
+  workload:
+    overload-threshold: ${WORKLOAD_OVERLOAD_THRESHOLD:5}
+    underutilized-threshold: ${WORKLOAD_UNDERUTILIZED_THRESHOLD:1}
+  notifications:
+    overdue-scan-enabled: ${NOTIFICATIONS_OVERDUE_SCAN_ENABLED:true}
+    overdue-scan-interval-ms: ${NOTIFICATIONS_OVERDUE_SCAN_INTERVAL_MS:1800000}
 
 management:
   endpoints:

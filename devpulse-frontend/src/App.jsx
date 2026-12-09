@@ -21,6 +21,9 @@ import CodeQualityDashboardPage from './pages/CodeQualityDashboardPage';
 import CodeIssuesPage from './pages/CodeIssuesPage';
 import TechnicalDebtPage from './pages/TechnicalDebtPage';
 import QualitySettingsPage from './pages/QualitySettingsPage';
+import NotificationsPage from './pages/NotificationsPage';
+import TeamWorkloadPage from './pages/TeamWorkloadPage';
+import SprintsPage from './pages/SprintsPage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
 
@@ -48,6 +51,9 @@ export default function App() {
               <Route path="/repositories/:id" element={<RepositoryDetailsPage />} />
               <Route path="/issues" element={<IssuesPage />} />
               <Route path="/tasks" element={<TasksPage />} />
+              <Route path="/sprints" element={<SprintsPage />} />
+              <Route path="/workload" element={<TeamWorkloadPage />} />
+              <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/developers" element={<DevelopersPage />} />
               <Route path="/team" element={<TeamManagementPage />} />
               <Route

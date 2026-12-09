@@ -6,15 +6,18 @@ import com.devpulse.dto.response.TaskResponse;
 import com.devpulse.entity.Issue;
 import com.devpulse.entity.Project;
 import com.devpulse.entity.Task;
+import com.devpulse.entity.TaskHistory;
 import com.devpulse.entity.User;
 import com.devpulse.entity.enums.Priority;
 import com.devpulse.entity.enums.TaskStatus;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.ResourceNotFoundException;
 import com.devpulse.mapper.TaskMapper;
+import com.devpulse.repository.TaskHistoryRepository;
 import com.devpulse.repository.TaskRepository;
 import com.devpulse.security.SecurityUtils;
 import jakarta.persistence.criteria.Predicate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -36,6 +39,8 @@ public class TaskService {
     private final UserService userService;
     private final TaskMapper taskMapper;
     private final ActivityLogService activityLogService;
+    private final TaskHistoryRepository taskHistoryRepository;
+    private final NotificationService notificationService;
 
     public TaskService(
             TaskRepository taskRepository,
@@ -45,12 +50,28 @@ public class TaskService {
             TaskMapper taskMapper,
             ActivityLogService activityLogService
     ) {
+        this(taskRepository, projectService, issueService, userService, taskMapper, activityLogService, null, null);
+    }
+
+    @Autowired
+    public TaskService(
+            TaskRepository taskRepository,
+            ProjectService projectService,
+            IssueService issueService,
+            UserService userService,
+            TaskMapper taskMapper,
+            ActivityLogService activityLogService,
+            TaskHistoryRepository taskHistoryRepository,
+            NotificationService notificationService
+    ) {
         this.taskRepository = taskRepository;
         this.projectService = projectService;
         this.issueService = issueService;
         this.userService = userService;
         this.taskMapper = taskMapper;
         this.activityLogService = activityLogService;
+        this.taskHistoryRepository = taskHistoryRepository;
+        this.notificationService = notificationService;
     }
 
     @Transactional
@@ -75,8 +96,12 @@ public class TaskService {
         task.setDueDate(request.dueDate());
 
         Task saved = taskRepository.save(task);
+        recordHistory(saved, null, saved.getStatus(), creator, "Task created");
         activityLogService.record(project, creator, "TASK", saved.getId(), "TASK_CREATED",
             "Created task '" + saved.getTitle() + "' in project " + project.getProjectKey(), null);
+        if (notificationService != null && saved.getAssignee() != null) {
+            notificationService.notifyTaskAssigned(saved, creator);
+        }
 
         return taskMapper.toResponse(saved);
     }
@@ -163,6 +188,8 @@ public class TaskService {
         Task task = findTaskOrThrow(id);
         projectService.verifyProjectContributorAccess(task.getProject());
         User actor = userService.findUserOrThrow(SecurityUtils.getCurrentUserId());
+        TaskStatus previousStatus = task.getStatus();
+        Long previousAssigneeId = task.getAssignee() != null ? task.getAssignee().getId() : null;
 
         task.setIssue(resolveProjectIssue(task.getProject(), request.issueId()));
         task.setAssignee(request.assigneeId() != null ? userService.findUserOrThrow(request.assigneeId()) : null);
@@ -177,8 +204,23 @@ public class TaskService {
         applyStatusTransition(task, request.status());
 
         Task updated = taskRepository.save(task);
+        if (previousStatus != updated.getStatus()) {
+            recordHistory(updated, previousStatus, updated.getStatus(), actor, "Task updated");
+        }
         activityLogService.record(updated.getProject(), actor, "TASK", updated.getId(), "TASK_UPDATED",
             "Updated task '" + updated.getTitle() + "'", null);
+        if (notificationService != null) {
+            Long newAssigneeId = updated.getAssignee() != null ? updated.getAssignee().getId() : null;
+            if (newAssigneeId != null && !newAssigneeId.equals(previousAssigneeId)) {
+                notificationService.notifyTaskAssigned(updated, actor);
+            } else {
+                notificationService.notifyTaskUpdated(
+                    updated,
+                    actor,
+                    actor.getUsername() + " updated task '" + updated.getTitle() + "' (status: " + updated.getStatus() + ")."
+                );
+            }
+        }
 
         return taskMapper.toResponse(updated);
     }
@@ -194,6 +236,9 @@ public class TaskService {
         Task updated = taskRepository.save(task);
         activityLogService.record(updated.getProject(), actor, "TASK", updated.getId(), "TASK_ASSIGNED",
             "Assigned task '" + updated.getTitle() + "' to " + assignee.getUsername(), null);
+        if (notificationService != null) {
+            notificationService.notifyTaskAssigned(updated, actor);
+        }
 
         return taskMapper.toResponse(updated);
     }
@@ -211,8 +256,18 @@ public class TaskService {
         }
 
         Task updated = taskRepository.save(task);
+        if (previous != updated.getStatus()) {
+            recordHistory(updated, previous, updated.getStatus(), actor, "Status transitioned to " + updated.getStatus());
+        }
         activityLogService.record(updated.getProject(), actor, "TASK", updated.getId(), "TASK_STATUS_CHANGED",
             "Changed task '" + updated.getTitle() + "' status from " + previous + " to " + updated.getStatus(), null);
+        if (notificationService != null) {
+            notificationService.notifyTaskUpdated(
+                updated,
+                actor,
+                actor.getUsername() + " moved task '" + updated.getTitle() + "' from " + previous + " to " + updated.getStatus() + "."
+            );
+        }
 
         return taskMapper.toResponse(updated);
     }
@@ -228,6 +283,13 @@ public class TaskService {
 
         activityLogService.record(updated.getProject(), actor, "TASK", updated.getId(), "TASK_DEADLINE_UPDATED",
             "Updated deadline for task '" + updated.getTitle() + "' to " + request.dueDate(), null);
+        if (notificationService != null) {
+            notificationService.notifyTaskUpdated(
+                updated,
+                actor,
+                actor.getUsername() + " updated deadline for task '" + updated.getTitle() + "' to " + request.dueDate() + "."
+            );
+        }
 
         return taskMapper.toResponse(updated);
     }
@@ -270,5 +332,20 @@ public class TaskService {
         } else {
             task.setCompletedAt(null);
         }
+    }
+
+    private void recordHistory(Task task, TaskStatus fromStatus, TaskStatus toStatus, User actor, String notes) {
+        if (taskHistoryRepository == null) {
+            return;
+        }
+        TaskHistory history = new TaskHistory();
+        history.setTask(task);
+        history.setSprint(task.getSprint());
+        history.setChangedBy(actor);
+        history.setFromStatus(fromStatus);
+        history.setToStatus(toStatus);
+        history.setNotes(notes);
+        history.setRecordedAt(Instant.now());
+        taskHistoryRepository.save(history);
     }
 }

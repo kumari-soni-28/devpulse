@@ -14,7 +14,8 @@ import java.time.LocalDate;
         @Index(name = "idx_tasks_project_id", columnList = "project_id"),
         @Index(name = "idx_tasks_assignee_id", columnList = "assignee_id"),
         @Index(name = "idx_tasks_status", columnList = "status"),
-        @Index(name = "idx_tasks_due_date", columnList = "due_date")
+        @Index(name = "idx_tasks_due_date", columnList = "due_date"),
+        @Index(name = "idx_tasks_sprint_id", columnList = "sprint_id")
     }
 )
 public class Task extends BaseEntity {
@@ -30,6 +31,10 @@ public class Task extends BaseEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "issue_id", foreignKey = @ForeignKey(name = "fk_tasks_issue"))
     private Issue issue;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "sprint_id", foreignKey = @ForeignKey(name = "fk_tasks_sprint"))
+    private Sprint sprint;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "created_by_id", nullable = false, foreignKey = @ForeignKey(name = "fk_tasks_created_by"))
@@ -170,5 +175,13 @@ public class Task extends BaseEntity {
 
     public void setCompletedAt(Instant completedAt) {
         this.completedAt = completedAt;
+    }
+
+    public Sprint getSprint() {
+        return sprint;
+    }
+
+    public void setSprint(Sprint sprint) {
+        this.sprint = sprint;
     }
 }

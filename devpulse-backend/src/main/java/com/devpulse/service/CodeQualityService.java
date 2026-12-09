@@ -59,6 +59,8 @@ public class CodeQualityService {
     private final CodeQualityMapper mapper;
     private final AppProperties appProperties;
     private final ObjectMapper objectMapper;
+    private final NotificationService notificationService;
+
 
     public CodeQualityService(
             AnalysisIntegrationRepository integrationRepository,
@@ -78,6 +80,31 @@ public class CodeQualityService {
             AppProperties appProperties,
             ObjectMapper objectMapper
     ) {
+        this(integrationRepository, snapshotRepository, codeIssueRepository, debtRepository, repositoryEntityRepository,
+            projectService, userService, qualityGateService, scoreCalculator, sonarClient, staticParser,
+            tokenEncryptionService, activityLogService, mapper, appProperties, objectMapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CodeQualityService(
+            AnalysisIntegrationRepository integrationRepository,
+            CodeQualitySnapshotRepository snapshotRepository,
+            CodeIssueRepository codeIssueRepository,
+            TechnicalDebtRecordRepository debtRepository,
+            RepositoryEntityRepository repositoryEntityRepository,
+            ProjectService projectService,
+            UserService userService,
+            QualityGateService qualityGateService,
+            CodeQualityScoreCalculator scoreCalculator,
+            SonarQubeIntegrationClient sonarClient,
+            StaticAnalysisReportParser staticParser,
+            TokenEncryptionService tokenEncryptionService,
+            ActivityLogService activityLogService,
+            CodeQualityMapper mapper,
+            AppProperties appProperties,
+            ObjectMapper objectMapper,
+            NotificationService notificationService
+    ) {
         this.integrationRepository = integrationRepository;
         this.snapshotRepository = snapshotRepository;
         this.codeIssueRepository = codeIssueRepository;
@@ -94,6 +121,7 @@ public class CodeQualityService {
         this.mapper = mapper;
         this.appProperties = appProperties;
         this.objectMapper = objectMapper;
+        this.notificationService = notificationService;
     }
 
     @Transactional(readOnly = true)
@@ -311,6 +339,11 @@ public class CodeQualityService {
             integration.setLastSuccessfulAnalysisAt(remote.analyzedAt() != null ? remote.analyzedAt() : now);
             AnalysisIntegration saved = integrationRepository.save(integration);
 
+            QualityGateStatusResponse evaluatedGate = qualityGateService.evaluateProjectGateInternal(project);
+            if (notificationService != null && evaluatedGate.status() == QualityGateStatus.FAILED) {
+                notificationService.notifyQualityGateFailed(project, evaluatedGate);
+            }
+
             activityLogService.record(
                 project,
                 actor,
@@ -438,6 +471,9 @@ public class CodeQualityService {
         QualityGateStatusResponse evaluatedGate = qualityGateService.evaluateProjectGateInternal(project);
         savedSnapshot.setQualityGateStatus(evaluatedGate.status());
         snapshotRepository.save(savedSnapshot);
+        if (notificationService != null && evaluatedGate.status() == QualityGateStatus.FAILED) {
+            notificationService.notifyQualityGateFailed(project, evaluatedGate);
+        }
 
         activityLogService.record(
             project,
