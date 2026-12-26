@@ -150,6 +150,11 @@ public class AppProperties {
         private int maxSyncPages = 3;
         private int connectTimeoutMs = 5000;
         private int readTimeoutMs = 15000;
+        private int syncLockLeaseSeconds = 300;
+        private int maxTransientRetries = 2;
+        private long initialBackoffMs = 400L;
+        private int secondaryRateLimitCooldownSeconds = 60;
+        private int minRateLimitReserve = 5;
 
         public String getApiBaseUrl() {
             return apiBaseUrl;
@@ -245,6 +250,46 @@ public class AppProperties {
 
         public void setReadTimeoutMs(int readTimeoutMs) {
             this.readTimeoutMs = readTimeoutMs;
+        }
+
+        public int getSyncLockLeaseSeconds() {
+            return syncLockLeaseSeconds;
+        }
+
+        public void setSyncLockLeaseSeconds(int syncLockLeaseSeconds) {
+            this.syncLockLeaseSeconds = syncLockLeaseSeconds;
+        }
+
+        public int getMaxTransientRetries() {
+            return maxTransientRetries;
+        }
+
+        public void setMaxTransientRetries(int maxTransientRetries) {
+            this.maxTransientRetries = maxTransientRetries;
+        }
+
+        public long getInitialBackoffMs() {
+            return initialBackoffMs;
+        }
+
+        public void setInitialBackoffMs(long initialBackoffMs) {
+            this.initialBackoffMs = initialBackoffMs;
+        }
+
+        public int getSecondaryRateLimitCooldownSeconds() {
+            return secondaryRateLimitCooldownSeconds;
+        }
+
+        public void setSecondaryRateLimitCooldownSeconds(int secondaryRateLimitCooldownSeconds) {
+            this.secondaryRateLimitCooldownSeconds = secondaryRateLimitCooldownSeconds;
+        }
+
+        public int getMinRateLimitReserve() {
+            return minRateLimitReserve;
+        }
+
+        public void setMinRateLimitReserve(int minRateLimitReserve) {
+            this.minRateLimitReserve = minRateLimitReserve;
         }
     }
 

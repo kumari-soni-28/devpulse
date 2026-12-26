@@ -546,4 +546,49 @@ describe('Project Health, Repositories, Tasks, and Settings Pages', () => {
 
     window.removeEventListener('devpulse:github-status-changed', eventSpy);
   });
+
+  it('displays API quota and disables Retry while rate-limit cooldown is active on RepositoriesPage', async () => {
+    const futureRetry = new Date(Date.now() + 1800 * 1000).toISOString();
+    projectApi.list.mockResolvedValue({ content: [{ id: 1, projectKey: 'DP', name: 'DevPulse' }] });
+    repositoryApi.list.mockResolvedValue({
+      content: [
+        {
+          id: 55,
+          projectId: 1,
+          projectKey: 'DP',
+          name: 'metro-route-finder',
+          fullName: 'Kartik-Yadav0001/metro-route-finder',
+          repoUrl: 'https://github.com/Kartik-Yadav0001/metro-route-finder',
+          defaultBranch: 'main',
+          syncStatus: 'FAILED',
+          syncError: 'GitHub API rate limit exceeded.',
+          rateLimitRemaining: 0,
+          rateLimitLimit: 60,
+          nextRetryAt: futureRetry,
+          autoSyncEnabled: true,
+        },
+      ],
+      page: 0,
+      totalPages: 1,
+      totalElements: 1,
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <RepositoriesPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Kartik-Yadav0001/metro-route-finder')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('API Quota: 0/60')).toBeInTheDocument();
+    const cooldownBtn = screen.getByRole('button', { name: /cooldown/i });
+    expect(cooldownBtn).toBeDisabled();
+  });
 });

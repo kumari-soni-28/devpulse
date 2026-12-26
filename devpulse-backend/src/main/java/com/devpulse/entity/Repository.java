@@ -78,8 +78,35 @@ public class Repository extends BaseEntity {
     @Column(name = "sync_error", length = 500)
     private String syncError;
 
+    @Column(name = "sync_progress", length = 120)
+    private String syncProgress;
+
+    @Column(name = "sync_locked_until")
+    private Instant syncLockedUntil;
+
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
+    @Column(name = "rate_limit_remaining")
+    private Integer rateLimitRemaining;
+
+    @Column(name = "rate_limit_limit")
+    private Integer rateLimitLimit;
+
+    @Column(name = "rate_limit_reset_at")
+    private Instant rateLimitResetAt;
+
     @Column(name = "last_synced_at")
     private Instant lastSyncedAt;
+
+    @Column(name = "last_commit_synced_at")
+    private Instant lastCommitSyncedAt;
+
+    @Column(name = "last_pr_synced_at")
+    private Instant lastPrSyncedAt;
+
+    @Column(name = "last_issue_synced_at")
+    private Instant lastIssueSyncedAt;
 
     @Column(name = "github_owner", length = 120)
     private String githubOwner;
@@ -270,5 +297,77 @@ public class Repository extends BaseEntity {
 
     public void setBranchesSummary(String branchesSummary) {
         this.branchesSummary = branchesSummary;
+    }
+
+    public String getSyncProgress() {
+        return syncProgress;
+    }
+
+    public void setSyncProgress(String syncProgress) {
+        this.syncProgress = syncProgress;
+    }
+
+    public Instant getSyncLockedUntil() {
+        return syncLockedUntil;
+    }
+
+    public void setSyncLockedUntil(Instant syncLockedUntil) {
+        this.syncLockedUntil = syncLockedUntil;
+    }
+
+    public Instant getNextRetryAt() {
+        return nextRetryAt;
+    }
+
+    public void setNextRetryAt(Instant nextRetryAt) {
+        this.nextRetryAt = nextRetryAt;
+    }
+
+    public Integer getRateLimitRemaining() {
+        return rateLimitRemaining;
+    }
+
+    public void setRateLimitRemaining(Integer rateLimitRemaining) {
+        this.rateLimitRemaining = rateLimitRemaining;
+    }
+
+    public Integer getRateLimitLimit() {
+        return rateLimitLimit;
+    }
+
+    public void setRateLimitLimit(Integer rateLimitLimit) {
+        this.rateLimitLimit = rateLimitLimit;
+    }
+
+    public Instant getRateLimitResetAt() {
+        return rateLimitResetAt;
+    }
+
+    public void setRateLimitResetAt(Instant rateLimitResetAt) {
+        this.rateLimitResetAt = rateLimitResetAt;
+    }
+
+    public Instant getLastCommitSyncedAt() {
+        return lastCommitSyncedAt;
+    }
+
+    public void setLastCommitSyncedAt(Instant lastCommitSyncedAt) {
+        this.lastCommitSyncedAt = lastCommitSyncedAt;
+    }
+
+    public Instant getLastPrSyncedAt() {
+        return lastPrSyncedAt;
+    }
+
+    public void setLastPrSyncedAt(Instant lastPrSyncedAt) {
+        this.lastPrSyncedAt = lastPrSyncedAt;
+    }
+
+    public Instant getLastIssueSyncedAt() {
+        return lastIssueSyncedAt;
+    }
+
+    public void setLastIssueSyncedAt(Instant lastIssueSyncedAt) {
+        this.lastIssueSyncedAt = lastIssueSyncedAt;
     }
 }

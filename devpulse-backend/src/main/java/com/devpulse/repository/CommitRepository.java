@@ -39,4 +39,17 @@ public interface CommitRepository extends JpaRepository<Commit, Long> {
     @Query("SELECT c.committedAt, COALESCE(c.additions, 0), COALESCE(c.deletions, 0) FROM Commit c " +
            "WHERE c.committedAt >= :cutoff AND (:projectId IS NULL OR c.repository.project.id = :projectId)")
     List<Object[]> findCommitStatsSince(@Param("projectId") Long projectId, @Param("cutoff") Instant cutoff);
+
+    @Query("SELECT c.commitSha FROM Commit c WHERE c.repository.id = :repositoryId AND c.commitSha IN :shas " +
+           "AND (c.additions > 0 OR c.deletions > 0 OR c.changedFiles > 0)")
+    List<String> findExistingEnrichedCommitShas(
+            @Param("repositoryId") Long repositoryId,
+            @Param("shas") java.util.Collection<String> shas
+    );
+
+    @Query("SELECT c.commitSha FROM Commit c WHERE c.repository.id = :repositoryId AND c.commitSha IN :shas")
+    List<String> findExistingCommitShas(
+            @Param("repositoryId") Long repositoryId,
+            @Param("shas") java.util.Collection<String> shas
+    );
 }

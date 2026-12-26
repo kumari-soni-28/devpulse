@@ -26,3 +26,17 @@ export function formatRelativeTime(value) {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
+
+export function formatCountdown(value, nowMs = Date.now()) {
+  if (!value) return 'Available now';
+  const target = new Date(value).getTime();
+  if (Number.isNaN(target)) return String(value);
+  const diffSec = Math.ceil((target - nowMs) / 1000);
+  if (diffSec <= 0) return 'Available now';
+  if (diffSec < 60) return `in ${diffSec}s`;
+  const mins = Math.ceil(diffSec / 60);
+  if (mins < 60) return `in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `in ${hours}h ${remMins}m` : `in ${hours}h`;
+}

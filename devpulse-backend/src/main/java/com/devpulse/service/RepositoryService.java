@@ -1,5 +1,6 @@
 package com.devpulse.service;
 
+import com.devpulse.config.AppProperties;
 import com.devpulse.dto.request.RepositoryRequest;
 import com.devpulse.dto.request.RepositoryUpdateRequest;
 import com.devpulse.dto.response.*;
@@ -8,8 +9,12 @@ import com.devpulse.entity.enums.*;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.DuplicateResourceException;
 import com.devpulse.exception.ExternalIntegrationException;
+import com.devpulse.exception.GitHubPartialSyncException;
+import com.devpulse.exception.GitHubRateLimitException;
 import com.devpulse.exception.ResourceNotFoundException;
+import com.devpulse.exception.TooManyRequestsException;
 import com.devpulse.integration.GitHubIntegrationClient;
+import com.devpulse.integration.GitHubSyncCursor;
 import com.devpulse.integration.GitHubSyncSnapshot;
 import com.devpulse.mapper.IssueMapper;
 import com.devpulse.mapper.RepositoryMapper;
@@ -17,6 +22,8 @@ import com.devpulse.repository.*;
 import com.devpulse.security.SecurityUtils;
 import com.devpulse.security.TokenEncryptionService;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -36,6 +43,8 @@ import java.util.regex.Pattern;
 @Service
 public class RepositoryService {
 
+    private static final Logger log = LoggerFactory.getLogger(RepositoryService.class);
+
     private static final Pattern FULL_NAME_PATTERN =
         Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$");
 
@@ -54,6 +63,7 @@ public class RepositoryService {
     private final ActivityLogService activityLogService;
     private final TransactionTemplate requiresNewTx;
     private final NotificationService notificationService;
+    private final AppProperties appProperties;
 
     public RepositoryService(
             RepositoryEntityRepository repositoryEntityRepository,
@@ -72,7 +82,7 @@ public class RepositoryService {
     ) {
         this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
             userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
-            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, null, null);
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, null, null, null);
     }
 
     public RepositoryService(
@@ -93,7 +103,29 @@ public class RepositoryService {
     ) {
         this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
             userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
-            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, transactionManager, null);
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, transactionManager, null, null);
+    }
+
+    public RepositoryService(
+            RepositoryEntityRepository repositoryEntityRepository,
+            CommitRepository commitRepository,
+            PullRequestRepository pullRequestRepository,
+            IssueRepository issueRepository,
+            UserRepository userRepository,
+            GitHubConnectionRepository gitHubConnectionRepository,
+            TokenEncryptionService tokenEncryptionService,
+            ProjectService projectService,
+            UserService userService,
+            GitHubIntegrationClient gitHubIntegrationClient,
+            RepositoryMapper repositoryMapper,
+            IssueMapper issueMapper,
+            ActivityLogService activityLogService,
+            PlatformTransactionManager transactionManager,
+            NotificationService notificationService
+    ) {
+        this(repositoryEntityRepository, commitRepository, pullRequestRepository, issueRepository,
+            userRepository, gitHubConnectionRepository, tokenEncryptionService, projectService, userService,
+            gitHubIntegrationClient, repositoryMapper, issueMapper, activityLogService, transactionManager, notificationService, null);
     }
 
     @Autowired
@@ -112,7 +144,8 @@ public class RepositoryService {
             IssueMapper issueMapper,
             ActivityLogService activityLogService,
             PlatformTransactionManager transactionManager,
-            NotificationService notificationService
+            NotificationService notificationService,
+            AppProperties appProperties
     ) {
         this.repositoryEntityRepository = repositoryEntityRepository;
         this.commitRepository = commitRepository;
@@ -128,6 +161,7 @@ public class RepositoryService {
         this.issueMapper = issueMapper;
         this.activityLogService = activityLogService;
         this.notificationService = notificationService;
+        this.appProperties = appProperties != null ? appProperties : new AppProperties();
         if (transactionManager != null) {
             TransactionTemplate template = new TransactionTemplate(transactionManager);
             template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -313,11 +347,31 @@ public class RepositoryService {
             User actor = userService.findUserOrThrow(currentUserId);
             // Strictly use only the authenticated caller's own GitHub OAuth token (never another user's private token)
             String userToken = resolveUserGitHubToken(actor.getId());
+
+            Instant now = Instant.now();
+            Instant cooldownUntil = checkAndPersistCooldown(repo, userToken, now);
+            if (cooldownUntil != null) {
+                return SyncPrep.blocked(repo.getFullName(), cooldownUntil);
+            }
+
+            Instant lockedUntil = now.plusSeconds(Math.max(30, appProperties.getGithub().getSyncLockLeaseSeconds()));
+            int locked = repositoryEntityRepository.acquireSyncLock(id, now, lockedUntil, "Initializing GitHub sync");
+            if (locked == 0) {
+                throw new DuplicateResourceException("Repository synchronization is already in progress. Please wait for completion.");
+            }
             repo.setSyncStatus(SyncStatus.SYNCING);
             repo.setSyncError(null);
-            repositoryEntityRepository.save(repo);
-            return new SyncPrep(repo.getFullName(), actor.getId(), userToken);
+            repo.setSyncProgress("Initializing GitHub sync");
+            repo.setSyncLockedUntil(lockedUntil);
+
+            return SyncPrep.ready(repo.getFullName(), actor.getId(), userToken, buildSyncCursor(repo));
         });
+        if (prep.cooldownUntil() != null) {
+            throw new TooManyRequestsException(
+                "GitHub API rate limit cooldown is active for " + prep.fullName() + ". Next eligible retry at " + prep.cooldownUntil(),
+                prep.cooldownUntil()
+            );
+        }
         return executeSyncAfterPrep(id, prep);
     }
 
@@ -325,50 +379,127 @@ public class RepositoryService {
         SyncPrep prep = runInRequiresNewTx(() -> {
             Repository repo = findRepositoryOrThrow(id);
             User owner = repo.getProject().getOwner();
-            // Only use the project owner's OAuth token when their DevPulse account remains active
+            // Strictly use only the active project owner's own GitHub OAuth token (never borrow another user's token)
             String ownerToken = (owner != null && owner.isActive()) ? resolveUserGitHubToken(owner.getId()) : null;
+
+            Instant now = Instant.now();
+            Instant cooldownUntil = checkAndPersistCooldown(repo, ownerToken, now);
+            if (cooldownUntil != null) {
+                log.debug("Skipping scheduled GitHub sync for {} during cooldown until {}", repo.getFullName(), cooldownUntil);
+                return null;
+            }
+
+            Instant lockedUntil = now.plusSeconds(Math.max(30, appProperties.getGithub().getSyncLockLeaseSeconds()));
+            int locked = repositoryEntityRepository.acquireSyncLock(id, now, lockedUntil, "Scheduled GitHub sync");
+            if (locked == 0) {
+                log.debug("Skipping scheduled sync for {}: sync lock already held.", repo.getFullName());
+                return null;
+            }
             repo.setSyncStatus(SyncStatus.SYNCING);
             repo.setSyncError(null);
-            repositoryEntityRepository.save(repo);
-            return new SyncPrep(repo.getFullName(), owner != null ? owner.getId() : null, ownerToken);
+            repo.setSyncProgress("Scheduled GitHub sync");
+            repo.setSyncLockedUntil(lockedUntil);
+
+            return SyncPrep.ready(repo.getFullName(), owner != null ? owner.getId() : null, ownerToken, buildSyncCursor(repo));
         });
-        executeSyncAfterPrep(id, prep);
+        if (prep != null) {
+            executeSyncAfterPrep(id, prep);
+        }
+    }
+
+    private Instant checkAndPersistCooldown(Repository repo, String token, Instant now) {
+        Instant repoCooldown = (repo.getNextRetryAt() != null && repo.getNextRetryAt().isAfter(now))
+            ? repo.getNextRetryAt()
+            : null;
+        Optional<Instant> scopeCooldownOpt = gitHubIntegrationClient.getActiveCooldown(token);
+        Instant scopeCooldown = (scopeCooldownOpt != null && scopeCooldownOpt.isPresent() && scopeCooldownOpt.get().isAfter(now))
+            ? scopeCooldownOpt.get()
+            : null;
+
+        Instant effectiveCooldown = null;
+        if (repoCooldown != null && scopeCooldown != null) {
+            effectiveCooldown = repoCooldown.isAfter(scopeCooldown) ? repoCooldown : scopeCooldown;
+        } else if (repoCooldown != null) {
+            effectiveCooldown = repoCooldown;
+        } else if (scopeCooldown != null) {
+            effectiveCooldown = scopeCooldown;
+        }
+
+        if (effectiveCooldown == null) {
+            return null;
+        }
+
+        applyRateLimitSnapshot(repo, gitHubIntegrationClient.getLastRateLimit(token));
+        if (repo.getNextRetryAt() == null || effectiveCooldown.isAfter(repo.getNextRetryAt())) {
+            repo.setNextRetryAt(effectiveCooldown);
+        }
+        repositoryEntityRepository.save(repo);
+        return effectiveCooldown;
+    }
+
+    private GitHubSyncCursor buildSyncCursor(Repository repo) {
+        List<Commit> existingCommits = commitRepository.findByRepositoryId(repo.getId());
+        Set<String> knownCommitShas = new HashSet<>();
+        Set<String> knownEnrichedCommitShas = new HashSet<>();
+        for (Commit c : existingCommits) {
+            knownCommitShas.add(c.getCommitSha());
+            if (c.getAdditions() > 0 || c.getDeletions() > 0 || c.getChangedFiles() > 0) {
+                knownEnrichedCommitShas.add(c.getCommitSha());
+            }
+        }
+
+        List<PullRequest> existingPrs = pullRequestRepository.findByRepositoryId(repo.getId());
+        Set<Integer> knownTerminalEnrichedPrs = new HashSet<>();
+        Map<Integer, Instant> knownPrUpdatedAt = new HashMap<>();
+        for (PullRequest pr : existingPrs) {
+            boolean terminal = pr.getState() == PullRequestState.MERGED || pr.getState() == PullRequestState.CLOSED;
+            boolean enriched = pr.getAdditions() > 0 || pr.getDeletions() > 0 || pr.getReviewCommentsCount() > 0;
+            if (terminal && enriched) {
+                knownTerminalEnrichedPrs.add(pr.getPrNumber());
+            }
+            if (pr.getUpdatedAt() != null) {
+                knownPrUpdatedAt.put(pr.getPrNumber(), pr.getUpdatedAt());
+            }
+        }
+
+        return new GitHubSyncCursor(
+            repo.getLastCommitSyncedAt(),
+            repo.getLastPrSyncedAt(),
+            repo.getLastIssueSyncedAt(),
+            knownEnrichedCommitShas,
+            knownCommitShas,
+            knownTerminalEnrichedPrs,
+            knownPrUpdatedAt
+        );
     }
 
     private RepositoryResponse executeSyncAfterPrep(Long id, SyncPrep prep) {
         try {
-            GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(prep.fullName(), prep.userToken());
+            GitHubSyncSnapshot snapshot = gitHubIntegrationClient.fetchRepositorySnapshot(
+                prep.fullName(),
+                prep.userToken(),
+                prep.cursor(),
+                stage -> updateProgressSafe(id, stage)
+            );
             return runInRequiresNewTx(() -> {
                 Repository repo = findRepositoryOrThrow(id);
                 User actor = prep.actorUserId() != null ? userService.findUserOrThrow(prep.actorUserId()) : null;
-                if (StringUtils.hasText(snapshot.ownerLogin())) {
-                    repo.setGithubOwner(snapshot.ownerLogin());
-                }
-                repo.setDefaultBranch(snapshot.defaultBranch());
-                if (snapshot.primaryLanguage() != null) {
-                    repo.setPrimaryLanguage(snapshot.primaryLanguage());
-                }
-                if (snapshot.description() != null) {
-                    repo.setDescription(snapshot.description());
-                }
-                repo.setPrivate(snapshot.isPrivate());
-                repo.setStarsCount(snapshot.starsCount());
-                repo.setForksCount(snapshot.forksCount());
-                repo.setOpenIssuesCount(snapshot.openIssuesCount());
-                if (snapshot.branchNames() != null && !snapshot.branchNames().isEmpty()) {
-                    repo.setBranchesCount(Math.max(snapshot.branchesCount(), snapshot.branchNames().size()));
-                    String joined = String.join(", ", snapshot.branchNames());
-                    repo.setBranchesSummary(joined.length() <= 950 ? joined : joined.substring(0, 950));
-                } else {
-                    repo.setBranchesCount(snapshot.branchesCount());
-                }
+                applyRepositoryMetadata(repo, snapshot);
 
                 int addedCommits = upsertCommits(repo, snapshot.commits());
                 int syncedPrs = upsertPullRequests(repo, snapshot.pullRequests());
                 int syncedIssues = upsertIssues(repo, snapshot.issues(), actor);
 
+                applyCompletedStageCursors(repo, snapshot.stageOutcome());
+                applyRateLimitSnapshot(repo, snapshot.rateLimit() != null
+                    ? snapshot.rateLimit()
+                    : gitHubIntegrationClient.getLastRateLimit(prep.userToken()));
+
                 repo.setSyncStatus(SyncStatus.SYNCED);
                 repo.setSyncError(null);
+                repo.setSyncProgress(null);
+                repo.setSyncLockedUntil(null);
+                repo.setNextRetryAt(null);
                 repo.setLastSyncedAt(Instant.now());
                 Repository synced = repositoryEntityRepository.save(repo);
 
@@ -378,17 +509,131 @@ public class RepositoryService {
 
                 return repositoryMapper.toResponse(synced);
             });
-        } catch (RuntimeException ex) {
-            String safeError = sanitizeSyncError(ex);
+        } catch (GitHubPartialSyncException partialEx) {
+            String safeError = sanitizeSyncError(partialEx);
             runInRequiresNewTx(() -> {
                 Repository repo = findRepositoryOrThrow(id);
+                User actor = prep.actorUserId() != null ? userService.findUserOrThrow(prep.actorUserId()) : null;
+                GitHubSyncSnapshot partial = partialEx.getPartialSnapshot();
+                if (partial != null) {
+                    GitHubSyncSnapshot.StageSyncOutcome outcome = partial.stageOutcome();
+                    if (outcome != null && outcome.metadataSucceeded()) {
+                        applyRepositoryMetadata(repo, partial);
+                    }
+                    if (outcome != null && outcome.commitsSucceeded()) {
+                        upsertCommits(repo, partial.commits());
+                    }
+                    if (outcome != null && outcome.pullRequestsSucceeded()) {
+                        upsertPullRequests(repo, partial.pullRequests());
+                    }
+                    if (outcome != null && outcome.issuesSucceeded()) {
+                        upsertIssues(repo, partial.issues(), actor);
+                    }
+                    applyCompletedStageCursors(repo, outcome);
+                    applyRateLimitSnapshot(repo, partial.rateLimit() != null
+                        ? partial.rateLimit()
+                        : gitHubIntegrationClient.getLastRateLimit(prep.userToken()));
+                } else {
+                    applyRateLimitSnapshot(repo, gitHubIntegrationClient.getLastRateLimit(prep.userToken()));
+                }
+
+                // Never advance lastSyncedAt when overall sync failed; preserve prior full sync timestamp
                 repo.setSyncStatus(SyncStatus.FAILED);
                 repo.setSyncError(safeError);
+                repo.setSyncProgress(null);
+                repo.setSyncLockedUntil(null);
+                repo.setNextRetryAt(partialEx.getRetryAt());
+                repositoryEntityRepository.save(repo);
+                return null;
+            });
+            throw partialEx;
+        } catch (RuntimeException ex) {
+            String safeError = sanitizeSyncError(ex);
+            Instant retryAt = ex instanceof GitHubRateLimitException rle ? rle.getRetryAt() : null;
+            GitHubSyncSnapshot.GitHubRateLimitInfo errRateInfo = (ex instanceof GitHubRateLimitException rle && rle.getRateLimitInfo() != null)
+                ? rle.getRateLimitInfo()
+                : gitHubIntegrationClient.getLastRateLimit(prep.userToken());
+
+            runInRequiresNewTx(() -> {
+                Repository repo = findRepositoryOrThrow(id);
+                applyRateLimitSnapshot(repo, errRateInfo);
+                // Preserve existing synced data, cursors, and previous lastSyncedAt on failure
+                repo.setSyncStatus(SyncStatus.FAILED);
+                repo.setSyncError(safeError);
+                repo.setSyncProgress(null);
+                repo.setSyncLockedUntil(null);
+                repo.setNextRetryAt(retryAt);
                 repositoryEntityRepository.save(repo);
                 return null;
             });
             throw ex;
         }
+    }
+
+    private void updateProgressSafe(Long repoId, String stage) {
+        try {
+            runInRequiresNewTx(() -> {
+                repositoryEntityRepository.updateSyncProgress(repoId, stage);
+                return null;
+            });
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void applyRepositoryMetadata(Repository repo, GitHubSyncSnapshot snapshot) {
+        if (StringUtils.hasText(snapshot.ownerLogin())) {
+            repo.setGithubOwner(snapshot.ownerLogin());
+        }
+        if (StringUtils.hasText(snapshot.defaultBranch())) {
+            repo.setDefaultBranch(snapshot.defaultBranch());
+        }
+        if (snapshot.primaryLanguage() != null) {
+            repo.setPrimaryLanguage(snapshot.primaryLanguage());
+        }
+        if (snapshot.description() != null) {
+            repo.setDescription(snapshot.description());
+        }
+        repo.setPrivate(snapshot.isPrivate());
+        repo.setStarsCount(snapshot.starsCount());
+        repo.setForksCount(snapshot.forksCount());
+        repo.setOpenIssuesCount(snapshot.openIssuesCount());
+        if (snapshot.branchNames() != null && !snapshot.branchNames().isEmpty()) {
+            repo.setBranchesCount(Math.max(snapshot.branchesCount(), snapshot.branchNames().size()));
+            String joined = String.join(", ", snapshot.branchNames());
+            repo.setBranchesSummary(joined.length() <= 950 ? joined : joined.substring(0, 950));
+        } else if (snapshot.branchesCount() > 0) {
+            repo.setBranchesCount(snapshot.branchesCount());
+        }
+    }
+
+    private void applyCompletedStageCursors(Repository repo, GitHubSyncSnapshot.StageSyncOutcome outcome) {
+        if (outcome == null) {
+            return;
+        }
+        if (outcome.commitsSucceeded() && outcome.maxCommitAt() != null) {
+            if (repo.getLastCommitSyncedAt() == null || outcome.maxCommitAt().isAfter(repo.getLastCommitSyncedAt())) {
+                repo.setLastCommitSyncedAt(outcome.maxCommitAt());
+            }
+        }
+        if (outcome.pullRequestsSucceeded() && outcome.maxPrUpdatedAt() != null) {
+            if (repo.getLastPrSyncedAt() == null || outcome.maxPrUpdatedAt().isAfter(repo.getLastPrSyncedAt())) {
+                repo.setLastPrSyncedAt(outcome.maxPrUpdatedAt());
+            }
+        }
+        if (outcome.issuesSucceeded() && outcome.maxIssueUpdatedAt() != null) {
+            if (repo.getLastIssueSyncedAt() == null || outcome.maxIssueUpdatedAt().isAfter(repo.getLastIssueSyncedAt())) {
+                repo.setLastIssueSyncedAt(outcome.maxIssueUpdatedAt());
+            }
+        }
+    }
+
+    private void applyRateLimitSnapshot(Repository repo, GitHubSyncSnapshot.GitHubRateLimitInfo info) {
+        if (info == null) {
+            return;
+        }
+        repo.setRateLimitLimit(info.limit());
+        repo.setRateLimitRemaining(info.remaining());
+        repo.setRateLimitResetAt(info.resetAt());
     }
 
     private <T> T runInRequiresNewTx(Supplier<T> action) {
@@ -398,7 +643,21 @@ public class RepositoryService {
         return action.get();
     }
 
-    private record SyncPrep(String fullName, Long actorUserId, String userToken) {}
+    private record SyncPrep(
+        String fullName,
+        Long actorUserId,
+        String userToken,
+        GitHubSyncCursor cursor,
+        Instant cooldownUntil
+    ) {
+        static SyncPrep ready(String fullName, Long actorUserId, String userToken, GitHubSyncCursor cursor) {
+            return new SyncPrep(fullName, actorUserId, userToken, cursor, null);
+        }
+
+        static SyncPrep blocked(String fullName, Instant cooldownUntil) {
+            return new SyncPrep(fullName, null, null, null, cooldownUntil);
+        }
+    }
 
     @Transactional(readOnly = true)
     public PagedResponse<CommitResponse> getRepositoryCommits(Long repositoryId, Pageable pageable) {
@@ -452,6 +711,9 @@ public class RepositoryService {
     }
 
     private int upsertCommits(Repository repo, List<GitHubSyncSnapshot.GitHubCommitData> commits) {
+        if (commits == null || commits.isEmpty()) {
+            return 0;
+        }
         int added = 0;
         for (GitHubSyncSnapshot.GitHubCommitData data : commits) {
             Optional<Commit> existingOpt = commitRepository.findByRepositoryIdAndCommitSha(repo.getId(), data.sha());
@@ -491,6 +753,9 @@ public class RepositoryService {
     }
 
     private int upsertPullRequests(Repository repo, List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests) {
+        if (pullRequests == null || pullRequests.isEmpty()) {
+            return 0;
+        }
         int count = 0;
         for (GitHubSyncSnapshot.GitHubPullRequestData data : pullRequests) {
             PullRequest pr = pullRequestRepository.findByRepositoryIdAndPrNumber(repo.getId(), data.number())

@@ -203,4 +203,57 @@ describe('Developers, Profile, Repository Details, and OAuth Callback', () => {
       expect(screen.getByText('@admin-gh')).toBeInTheDocument();
     });
   });
+
+  it('displays sync progress, API quota, next retry time, and cooldown gating on RepositoryDetailsPage', async () => {
+    const futureRetry = new Date(Date.now() + 900 * 1000).toISOString();
+    repositoryApi.getDetails.mockResolvedValue({
+      repository: {
+        id: 10,
+        fullName: 'Kartik-Yadav0001/metro-route-finder',
+        repoUrl: 'https://github.com/Kartik-Yadav0001/metro-route-finder',
+        defaultBranch: 'main',
+        primaryLanguage: 'Java',
+        syncStatus: 'FAILED',
+        syncError: 'GitHub API rate limit exceeded.',
+        lastSyncedAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+        rateLimitRemaining: 0,
+        rateLimitLimit: 60,
+        rateLimitResetAt: futureRetry,
+        nextRetryAt: futureRetry,
+        starsCount: 4,
+        forksCount: 1,
+        openIssuesCount: 0,
+      },
+      totalCommits: 12,
+      totalPullRequests: 2,
+      openPullRequests: 1,
+      mergedPullRequests: 1,
+      trackedIssuesCount: 0,
+      contributors: [],
+    });
+    repositoryApi.getCommits.mockResolvedValue({ content: [], totalElements: 12, totalPages: 1 });
+    repositoryApi.getPullRequests.mockResolvedValue({ content: [], totalElements: 2, totalPages: 1 });
+    repositoryApi.getIssues.mockResolvedValue({ content: [], totalElements: 0, totalPages: 1 });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/repositories/10']}>
+            <Routes>
+              <Route path="/repositories/:id" element={<RepositoryDetailsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Kartik-Yadav0001/metro-route-finder')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Paused after failure')).toBeInTheDocument();
+    expect(screen.getByText('0 / 60 remaining')).toBeInTheDocument();
+    expect(screen.getByText('GitHub API rate limit exceeded.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry in/i })).toBeDisabled();
+  });
 });

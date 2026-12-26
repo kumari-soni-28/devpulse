@@ -39,7 +39,15 @@ public class RepositoryMapper {
             repository.getSyncError(),
             repository.getLastSyncedAt(),
             repository.getCreatedAt(),
-            repository.getUpdatedAt()
+            repository.getUpdatedAt(),
+            repository.getSyncProgress(),
+            repository.getNextRetryAt(),
+            repository.getRateLimitRemaining(),
+            repository.getRateLimitLimit(),
+            repository.getRateLimitResetAt(),
+            repository.getLastCommitSyncedAt(),
+            repository.getLastPrSyncedAt(),
+            repository.getLastIssueSyncedAt()
         );
     }
 

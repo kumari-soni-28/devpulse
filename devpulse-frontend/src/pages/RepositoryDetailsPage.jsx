@@ -21,7 +21,7 @@ import { Card, CardHeader, EmptyState, ErrorBanner, StatCard } from '../componen
 import { SectionLoader } from '../components/common/Spinner';
 import Badge from '../components/common/Badge';
 import Pagination from '../components/common/Pagination';
-import { formatDateTime, formatRelativeTime } from '../utils/formatters';
+import { formatCountdown, formatDateTime, formatRelativeTime } from '../utils/formatters';
 
 export default function RepositoryDetailsPage() {
   const { id } = useParams();
@@ -83,6 +83,7 @@ export default function RepositoryDetailsPage() {
       await loadDetails();
     } catch (err) {
       toast.error(getErrorMessage(err, 'GitHub sync failed'));
+      await loadDetails();
     } finally {
       setSyncing(false);
     }
@@ -93,6 +94,18 @@ export default function RepositoryDetailsPage() {
   if (!details) return null;
 
   const { repository, contributors } = details;
+  const nowMs = Date.now();
+  const cooldownActive = Boolean(repository.nextRetryAt && new Date(repository.nextRetryAt).getTime() > nowMs);
+  const syncInProgress = syncing || repository.syncStatus === 'SYNCING';
+  const manualRetryAllowed = !syncInProgress && !cooldownActive;
+  const syncProgressLabel = syncInProgress
+    ? repository.syncProgress || 'Synchronizing with GitHub...'
+    : repository.syncStatus === 'FAILED'
+    ? 'Paused after failure'
+    : repository.syncStatus === 'SYNCED'
+    ? 'Up to date'
+    : 'Awaiting initial sync';
+  const quotaAvailable = repository.rateLimitRemaining != null && repository.rateLimitLimit != null;
   const branches = (repository.branchesSummary || '')
     .split(',')
     .map((b) => b.trim())
@@ -165,16 +178,67 @@ export default function RepositoryDetailsPage() {
 
         <button
           type="button"
-          disabled={syncing}
+          disabled={!manualRetryAllowed}
+          title={
+            cooldownActive
+              ? `Rate-limit cooldown active until ${formatDateTime(repository.nextRetryAt)}`
+              : syncInProgress
+              ? 'Synchronization already in progress'
+              : 'Trigger GitHub synchronization'
+          }
           onClick={handleSync}
           className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold shadow-sm disabled:opacity-60 shrink-0 ${
             repository.syncStatus === 'FAILED' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700'
           }`}
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          {syncing ? 'Syncing with GitHub...' : repository.syncStatus === 'FAILED' ? 'Retry Sync' : 'Sync Now'}
+          <RefreshCw className={`h-3.5 w-3.5 ${syncInProgress ? 'animate-spin' : ''}`} />
+          {syncInProgress
+            ? 'Syncing with GitHub...'
+            : cooldownActive
+            ? `Retry ${formatCountdown(repository.nextRetryAt, nowMs)}`
+            : repository.syncStatus === 'FAILED'
+            ? 'Retry Sync'
+            : 'Sync Now'}
         </button>
       </div>
+
+      {/* Sync Diagnostics, Quota & Retry Eligibility */}
+      <Card className="p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Sync Progress</p>
+            <p className="mt-1 font-semibold text-slate-800">{syncProgressLabel}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Last Successful Sync</p>
+            <p className="mt-1 font-semibold text-slate-800">
+              {repository.lastSyncedAt ? `${formatDateTime(repository.lastSyncedAt)} (${formatRelativeTime(repository.lastSyncedAt)})` : 'Never synced'}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">GitHub API Quota</p>
+            <p className="mt-1 font-semibold text-slate-800">
+              {quotaAvailable ? `${repository.rateLimitRemaining} / ${repository.rateLimitLimit} remaining` : 'Not captured yet'}
+            </p>
+            {repository.rateLimitResetAt && (
+              <p className="text-[11px] text-slate-500 mt-0.5">Resets {formatDateTime(repository.rateLimitResetAt)}</p>
+            )}
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Manual Retry Availability</p>
+            <p className={`mt-1 font-semibold ${manualRetryAllowed ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {syncInProgress
+                ? 'Blocked (sync running)'
+                : cooldownActive
+                ? `Cooldown (${formatCountdown(repository.nextRetryAt, nowMs)})`
+                : 'Ready'}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Next eligible retry: {cooldownActive ? formatDateTime(repository.nextRetryAt) : 'Available now'}
+            </p>
+          </div>
+        </div>
+      </Card>
 
       {repository.syncStatus === 'FAILED' && repository.syncError && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">

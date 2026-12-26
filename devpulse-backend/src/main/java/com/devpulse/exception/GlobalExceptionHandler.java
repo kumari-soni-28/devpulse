@@ -101,6 +101,21 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request, null);
     }
 
+    @ExceptionHandler(GitHubRateLimitException.class)
+    public ResponseEntity<ApiErrorResponse> handleGitHubRateLimit(GitHubRateLimitException ex, HttpServletRequest request) {
+        log.warn("GitHub rate limit hit at {}: {}", request.getRequestURI(), ex.getMessage());
+        return buildRateLimitResponse(ex.getMessage(), ex.getRetryAt(), request);
+    }
+
+    @ExceptionHandler(GitHubPartialSyncException.class)
+    public ResponseEntity<ApiErrorResponse> handleGitHubPartialSync(GitHubPartialSyncException ex, HttpServletRequest request) {
+        log.warn("GitHub partial sync failure at {}: {}", request.getRequestURI(), ex.getMessage());
+        if (ex.isRateLimited()) {
+            return buildRateLimitResponse(ex.getMessage(), ex.getRetryAt(), request);
+        }
+        return build(HttpStatus.BAD_GATEWAY, ex.getMessage(), request, null);
+    }
+
     @ExceptionHandler(ExternalIntegrationException.class)
     public ResponseEntity<ApiErrorResponse> handleExternalIntegration(ExternalIntegrationException ex, HttpServletRequest request) {
         log.warn("External integration error at {}: {}", request.getRequestURI(), ex.getMessage());
@@ -115,7 +130,28 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<ApiErrorResponse> handleTooManyRequests(TooManyRequestsException ex, HttpServletRequest request) {
-        return build(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request, null);
+        return buildRateLimitResponse(ex.getMessage(), ex.getRetryAfterAt(), request);
+    }
+
+    private ResponseEntity<ApiErrorResponse> buildRateLimitResponse(
+            String message,
+            Instant retryAt,
+            HttpServletRequest request
+    ) {
+        ApiErrorResponse body = new ApiErrorResponse(
+            Instant.now(),
+            HttpStatus.TOO_MANY_REQUESTS.value(),
+            HttpStatus.TOO_MANY_REQUESTS.getReasonPhrase(),
+            message,
+            request.getRequestURI(),
+            null
+        );
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS);
+        if (retryAt != null) {
+            long delaySeconds = Math.max(1L, java.time.Duration.between(Instant.now(), retryAt).getSeconds());
+            builder.header("Retry-After", String.valueOf(delaySeconds));
+        }
+        return builder.body(body);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

@@ -9,10 +9,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
- * Periodically synchronizes repositories configured for automatic GitHub sync.
+ * Periodically synchronizes repositories configured for automatic GitHub sync,
+ * skipping repositories with active sync locks or rate-limit cooldowns.
  */
 @Component
 public class RepositorySyncScheduler {
@@ -38,7 +40,7 @@ public class RepositorySyncScheduler {
         if (!appProperties.getGithub().isAutoSyncEnabled()) {
             return;
         }
-        List<Repository> repos = repositoryEntityRepository.findByAutoSyncEnabledTrue();
+        List<Repository> repos = repositoryEntityRepository.findScheduledSyncCandidates(Instant.now());
         for (Repository repo : repos) {
             try {
                 repositoryService.syncRepositoryScheduled(repo.getId());

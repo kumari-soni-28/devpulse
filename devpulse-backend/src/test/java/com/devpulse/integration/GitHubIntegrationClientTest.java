@@ -7,6 +7,9 @@ import com.devpulse.entity.enums.IssueStatus;
 import com.devpulse.entity.enums.PullRequestState;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.ExternalIntegrationException;
+import com.devpulse.exception.GitHubPartialSyncException;
+import com.devpulse.exception.GitHubRateLimitException;
+import com.devpulse.repository.GitHubRateLimitStateRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -18,6 +21,8 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
 import java.net.SocketTimeoutException;
+import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
 
 import static org.hamcrest.Matchers.containsString;
@@ -41,6 +46,8 @@ class GitHubIntegrationClientTest {
         props.getGithub().setClientSecret("client-secret-456");
         props.getGithub().setRedirectUri("http://localhost:5173/settings?github_oauth=callback");
         props.getGithub().setMaxSyncPages(2);
+        props.getGithub().setInitialBackoffMs(0L);
+        props.getGithub().setMaxTransientRetries(1);
 
         builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
@@ -132,12 +139,12 @@ class GitHubIntegrationClientTest {
                 {"owner":{"login":"org"},"default_branch":"main","language":"Java","description":"API","private":false,"stargazers_count":9,"forks_count":2,"open_issues_count":1}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
-        server.expect(requestTo("https://api.github.test/repos/org/api/branches?per_page=30"))
+        server.expect(requestTo("https://api.github.test/repos/org/api/branches?per_page=100&page=1"))
             .andRespond(withSuccess("""
                 [{"name":"main"},{"name":"develop"}]
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
-        server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=30&page=1"))
+        server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=100&page=1"))
             .andRespond(withSuccess("""
                 [{"sha":"sha1","commit":{"message":"init","author":{"name":"Alice","email":"a@dev.io","date":"2026-11-01T10:00:00Z"}},"author":{"login":"alice"}}]
                 """, MediaType.APPLICATION_JSON).headers(page1Link));
@@ -147,7 +154,7 @@ class GitHubIntegrationClientTest {
                 {"sha":"sha1","stats":{"additions":120,"deletions":30},"files":[{"filename":"A.java"},{"filename":"B.java"}]}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
-        server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=30&page=2"))
+        server.expect(requestTo("https://api.github.test/repos/org/api/commits?per_page=100&page=2"))
             .andRespond(withSuccess("""
                 [{"sha":"sha2","commit":{"message":"feat","author":{"name":"Bob","email":"b@dev.io","date":"2026-11-02T10:00:00Z"}},"author":{"login":"bob"}}]
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
@@ -157,11 +164,11 @@ class GitHubIntegrationClientTest {
                 {"sha":"sha2","stats":{"additions":45,"deletions":10},"files":[{"filename":"C.java"}]}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
-        server.expect(requestTo("https://api.github.test/repos/org/api/pulls?state=all&per_page=30&page=1"))
+        server.expect(requestTo("https://api.github.test/repos/org/api/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1"))
             .andRespond(withSuccess("""
                 [
-                  {"number":10,"title":"Merged PR","body":"body","state":"closed","created_at":"2026-11-01T08:00:00Z","merged_at":"2026-11-03T10:00:00Z","closed_at":"2026-11-03T10:00:00Z","draft":false,"head":{"ref":"feat"},"base":{"ref":"main"},"user":{"login":"alice"}},
-                  {"number":11,"title":"Draft PR","body":null,"state":"open","created_at":"2026-11-02T09:00:00Z","merged_at":null,"closed_at":null,"draft":true,"head":{"ref":"wip"},"base":{"ref":"main"},"user":{"login":"bob"}}
+                  {"number":10,"title":"Merged PR","body":"body","state":"closed","created_at":"2026-11-01T08:00:00Z","updated_at":"2026-11-03T10:00:00Z","merged_at":"2026-11-03T10:00:00Z","closed_at":"2026-11-03T10:00:00Z","draft":false,"head":{"ref":"feat"},"base":{"ref":"main"},"user":{"login":"alice"}},
+                  {"number":11,"title":"Draft PR","body":null,"state":"open","created_at":"2026-11-02T09:00:00Z","updated_at":"2026-11-04T09:00:00Z","merged_at":null,"closed_at":null,"draft":true,"head":{"ref":"wip"},"base":{"ref":"main"},"user":{"login":"bob"}}
                 ]
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
@@ -175,11 +182,11 @@ class GitHubIntegrationClientTest {
                 {"number":11,"additions":18,"deletions":4,"review_comments":1,"comments":0}
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
-        server.expect(requestTo("https://api.github.test/repos/org/api/issues?state=all&per_page=30&page=1"))
+        server.expect(requestTo("https://api.github.test/repos/org/api/issues?state=all&sort=updated&direction=desc&per_page=100&page=1"))
             .andRespond(withSuccess("""
                 [
-                  {"number":10,"title":"PR returned on issues endpoint","state":"closed","pull_request":{"url":"..."}},
-                  {"number":42,"title":"Real bug","body":"stack trace","state":"open","html_url":"https://github.com/org/api/issues/42","user":{"login":"alice"},"assignee":null,"labels":[{"name":"bug"}],"closed_at":null}
+                  {"number":10,"title":"PR returned on issues endpoint","state":"closed","updated_at":"2026-11-03T10:00:00Z","pull_request":{"url":"..."}},
+                  {"number":42,"title":"Real bug","body":"stack trace","state":"open","updated_at":"2026-11-04T08:00:00Z","html_url":"https://github.com/org/api/issues/42","user":{"login":"alice"},"assignee":null,"labels":[{"name":"bug"}],"closed_at":null}
                 ]
                 """, MediaType.APPLICATION_JSON).headers(lastHeaders));
 
@@ -232,6 +239,192 @@ class GitHubIntegrationClientTest {
             () -> client.fetchRepositorySnapshot("org/private", null)
         );
         assertTrue(rateEx.getMessage().contains("rate limit exceeded"));
+        server.verify();
+    }
+
+    @Test
+    void fetchRepositorySnapshot_ShouldPreBlockSameScopeAfterPrimary403AndIsolateDifferentToken() {
+        Instant futureReset = Instant.now().plusSeconds(1200);
+        HttpHeaders rateHeaders = new HttpHeaders();
+        rateHeaders.add("X-RateLimit-Limit", "60");
+        rateHeaders.add("X-RateLimit-Remaining", "0");
+        rateHeaders.add("X-RateLimit-Reset", String.valueOf(futureReset.getEpochSecond()));
+
+        server.expect(requestTo("https://api.github.test/repos/org/repo-a"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN).headers(rateHeaders)
+                .body("{\"message\":\"API rate limit exceeded for 1.2.3.4.\"}")
+                .contentType(MediaType.APPLICATION_JSON));
+
+        server.expect(requestTo("https://api.github.test/repos/org/repo-b"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer valid-user-token"))
+            .andRespond(withSuccess("""
+                {"owner":{"login":"org"},"default_branch":"main","language":"Java","description":"Repo B","private":false,"stargazers_count":5,"forks_count":1,"open_issues_count":0}
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/repo-b/branches?per_page=100&page=1"))
+            .andRespond(withSuccess("[{\"name\":\"main\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/repo-b/commits?per_page=100&page=1"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/repo-b/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/repo-b/issues?state=all&sort=updated&direction=desc&per_page=100&page=1"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        // 1. Primary 403 triggers GitHubRateLimitException immediately without retrying
+        GitHubRateLimitException ex = assertThrows(
+            GitHubRateLimitException.class,
+            () -> client.fetchRepositorySnapshot("org/repo-a", null)
+        );
+        assertFalse(ex.isSecondaryLimit());
+        assertNotNull(ex.getRetryAt());
+
+        // 2. Second anonymous request fails fast via pre-flight WITHOUT hitting MockRestServiceServer
+        assertThrows(GitHubRateLimitException.class, () -> client.fetchRepositorySnapshot("org/repo-c", null));
+
+        // 3. Authenticated caller has isolated scope and succeeds normally
+        GitHubSyncSnapshot snapB = client.fetchRepositorySnapshot("org/repo-b", "valid-user-token");
+        assertEquals("Repo B", snapB.description());
+        server.verify();
+    }
+
+    @Test
+    void fetchRepositorySnapshot_ShouldHandle403SecondaryRateLimitAnd429WithRetryAfter() {
+        HttpHeaders secondaryHeaders = new HttpHeaders();
+        secondaryHeaders.add("X-RateLimit-Limit", "5000");
+        secondaryHeaders.add("X-RateLimit-Remaining", "4980");
+        secondaryHeaders.add(HttpHeaders.RETRY_AFTER, "90");
+
+        server.expect(requestTo("https://api.github.test/repos/org/sec"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN).headers(secondaryHeaders)
+                .body("{\"message\":\"You have exceeded a secondary rate limit.\"}")
+                .contentType(MediaType.APPLICATION_JSON));
+
+        GitHubRateLimitException secEx = assertThrows(
+            GitHubRateLimitException.class,
+            () -> client.fetchRepositorySnapshot("org/sec", "token-sec")
+        );
+        assertTrue(secEx.isSecondaryLimit());
+        assertNotNull(secEx.getRetryAt());
+        assertTrue(secEx.getRetryAt().isAfter(Instant.now().plusSeconds(70)));
+        server.verify();
+        server.reset();
+
+        HttpHeaders headers429 = new HttpHeaders();
+        headers429.add(HttpHeaders.RETRY_AFTER, "45");
+        server.expect(requestTo("https://api.github.test/repos/org/too-many"))
+            .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS).headers(headers429));
+
+        GitHubRateLimitException ex429 = assertThrows(
+            GitHubRateLimitException.class,
+            () -> client.fetchRepositorySnapshot("org/too-many", "token-429")
+        );
+        assertEquals(429, ex429.getUpstreamStatus());
+        assertTrue(ex429.getRetryAt().isAfter(Instant.now().plusSeconds(30)));
+        server.verify();
+    }
+
+    @Test
+    void fetchRepositorySnapshot_ShouldSupportIncrementalCursorsSkipKnownDetailsAndAbortOn401() {
+        Instant commitCursor = Instant.parse("2026-12-01T10:00:00Z");
+        Instant prCursor = Instant.parse("2026-12-02T10:00:00Z");
+        Instant issueCursor = Instant.parse("2026-12-03T10:00:00Z");
+
+        GitHubSyncCursor cursor = new GitHubSyncCursor(
+            commitCursor,
+            prCursor,
+            issueCursor,
+            Set.of("known-sha-1"),
+            Set.of("known-sha-1"),
+            Set.of(10),
+            Map.of(10, Instant.parse("2026-12-02T09:00:00Z"))
+        );
+
+        server.expect(requestTo("https://api.github.test/repos/org/inc"))
+            .andRespond(withSuccess("{\"owner\":{\"login\":\"org\"},\"default_branch\":\"main\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/inc/branches?per_page=100&page=1"))
+            .andRespond(withSuccess("[{\"name\":\"main\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/inc/commits?per_page=100&page=1&since=2026-12-01T10:00:00Z"))
+            .andRespond(withSuccess("""
+                [
+                  {"sha":"known-sha-1","commit":{"message":"old","author":{"name":"A","email":"a@b.io","date":"2026-12-01T10:00:00Z"}}},
+                  {"sha":"new-sha-2","commit":{"message":"new","author":{"name":"B","email":"b@b.io","date":"2026-12-04T12:00:00Z"}}}
+                ]
+                """, MediaType.APPLICATION_JSON));
+        // Only new-sha-2 fetches commit detail (known-sha-1 skipped)
+        server.expect(requestTo("https://api.github.test/repos/org/inc/commits/new-sha-2"))
+            .andRespond(withSuccess("{\"stats\":{\"additions\":12,\"deletions\":3},\"files\":[{\"filename\":\"X.java\"}]}", MediaType.APPLICATION_JSON));
+
+        // Pulls page 1 contains one newer merged terminal PR (#10 -> already enriched terminal so detail skipped) + stops on PR #9 (<= cursor)
+        server.expect(requestTo("https://api.github.test/repos/org/inc/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                [
+                  {"number":10,"title":"PR 10","state":"closed","updated_at":"2026-12-04T11:00:00Z","merged_at":"2026-12-04T11:00:00Z","head":{"ref":"f"},"base":{"ref":"main"},"user":{"login":"a"}},
+                  {"number":9,"title":"PR 9 Old","state":"closed","updated_at":"2026-12-01T08:00:00Z","head":{"ref":"old"},"base":{"ref":"main"},"user":{"login":"a"}}
+                ]
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/inc/issues?state=all&sort=updated&direction=desc&per_page=100&page=1&since=2026-12-03T10:00:00Z"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        GitHubSyncSnapshot incSnapshot = client.fetchRepositorySnapshot("org/inc", "tok-inc", cursor, null);
+        assertEquals(2, incSnapshot.commits().size());
+        assertEquals(1, incSnapshot.pullRequests().size());
+        assertEquals(10, incSnapshot.pullRequests().get(0).number());
+        assertEquals(Instant.parse("2026-12-04T12:00:00Z"), incSnapshot.stageOutcome().maxCommitAt());
+        server.verify();
+    }
+
+    @Test
+    void fetchRepositorySnapshot_ShouldThrowPartialSyncOnLaterStageRateLimitAndRetryTransient5xx() {
+        server.expect(requestTo("https://api.github.test/repos/org/partial"))
+            .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+        server.expect(requestTo("https://api.github.test/repos/org/partial"))
+            .andRespond(withSuccess("{\"owner\":{\"login\":\"org\"},\"default_branch\":\"main\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/partial/branches?per_page=100&page=1"))
+            .andRespond(withSuccess("[{\"name\":\"main\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/partial/commits?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                [{"sha":"sha-ok","commit":{"message":"ok","author":{"name":"A","email":"a@b.io","date":"2026-12-05T10:00:00Z"}},"stats":{"additions":5,"deletions":1},"files":[{"filename":"A.java"}]}]
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/partial/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        HttpHeaders limitHeaders = new HttpHeaders();
+        limitHeaders.add("X-RateLimit-Remaining", "0");
+        limitHeaders.add("X-RateLimit-Reset", String.valueOf(Instant.now().plusSeconds(600).getEpochSecond()));
+        server.expect(requestTo("https://api.github.test/repos/org/partial/issues?state=all&sort=updated&direction=desc&per_page=100&page=1"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN).headers(limitHeaders));
+
+        GitHubPartialSyncException partialEx = assertThrows(
+            GitHubPartialSyncException.class,
+            () -> client.fetchRepositorySnapshot("org/partial", "tok-partial")
+        );
+        assertTrue(partialEx.isRateLimited());
+        assertTrue(partialEx.getPartialSnapshot().stageOutcome().commitsSucceeded());
+        assertTrue(partialEx.getPartialSnapshot().stageOutcome().pullRequestsSucceeded());
+        assertFalse(partialEx.getPartialSnapshot().stageOutcome().issuesSucceeded());
+        assertEquals(1, partialEx.getPartialSnapshot().commits().size());
+        server.verify();
+        server.reset();
+
+        // 401 inside commit detail enrichment aborts immediately rather than retrying/swallowing
+        server.expect(requestTo("https://api.github.test/repos/org/unauth"))
+            .andRespond(withSuccess("{\"owner\":{\"login\":\"org\"},\"default_branch\":\"main\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/unauth/branches?per_page=100&page=1"))
+            .andRespond(withSuccess("[{\"name\":\"main\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/unauth/commits?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                [
+                  {"sha":"s1","commit":{"message":"m1","author":{"name":"A","email":"a@b.io","date":"2026-12-05T10:00:00Z"}}},
+                  {"sha":"s2","commit":{"message":"m2","author":{"name":"A","email":"a@b.io","date":"2026-12-05T11:00:00Z"}}}
+                ]
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.github.test/repos/org/unauth/commits/s1"))
+            .andRespond(withUnauthorizedRequest());
+
+        ExternalIntegrationException unauthEx = assertThrows(
+            ExternalIntegrationException.class,
+            () -> client.fetchRepositorySnapshot("org/unauth", "expired-tok")
+        );
+        assertTrue(unauthEx.getMessage().contains("invalid or expired"));
         server.verify();
     }
 

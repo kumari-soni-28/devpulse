@@ -69,6 +69,11 @@ devpulse:
     max-sync-pages: ${GITHUB_MAX_SYNC_PAGES:3}
     connect-timeout-ms: ${GITHUB_CONNECT_TIMEOUT_MS:5000}
     read-timeout-ms: ${GITHUB_READ_TIMEOUT_MS:15000}
+    sync-lock-lease-seconds: ${GITHUB_SYNC_LOCK_LEASE_SECONDS:300}
+    max-transient-retries: ${GITHUB_MAX_TRANSIENT_RETRIES:2}
+    initial-backoff-ms: ${GITHUB_INITIAL_BACKOFF_MS:400}
+    secondary-rate-limit-cooldown-seconds: ${GITHUB_SECONDARY_RATE_LIMIT_COOLDOWN_SECONDS:60}
+    min-rate-limit-reserve: ${GITHUB_MIN_RATE_LIMIT_RESERVE:5}
   health:
     auto-snapshot-enabled: ${HEALTH_AUTO_SNAPSHOT_ENABLED:true}
     snapshot-interval-ms: ${HEALTH_SNAPSHOT_INTERVAL_MS:3600000}

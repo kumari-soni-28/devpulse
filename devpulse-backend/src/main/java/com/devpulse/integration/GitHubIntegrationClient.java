@@ -2,20 +2,31 @@ package com.devpulse.integration;
 
 import com.devpulse.config.AppProperties;
 import com.devpulse.dto.response.GitHubRemoteRepoPageResponse;
+import com.devpulse.entity.GitHubRateLimitState;
 import com.devpulse.entity.enums.IssueStatus;
 import com.devpulse.entity.enums.PullRequestState;
 import com.devpulse.exception.BadRequestException;
 import com.devpulse.exception.ExternalIntegrationException;
+import com.devpulse.exception.GitHubPartialSyncException;
+import com.devpulse.exception.GitHubRateLimitException;
+import com.devpulse.exception.GitHubUnauthorizedException;
+import com.devpulse.repository.GitHubRateLimitStateRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -27,29 +38,56 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 @Component
 public class GitHubIntegrationClient {
 
     private static final Logger log = LoggerFactory.getLogger(GitHubIntegrationClient.class);
     private static final String ANONYMOUS_SCOPE = "anon";
+    private static final int PER_PAGE = 100;
     private static final int MAX_COMMIT_DETAIL_FETCHES = 15;
     private static final int MAX_PR_DETAIL_FETCHES = 15;
-    private static final int MIN_RATE_LIMIT_RESERVE = 5;
 
     private final RestClient apiRestClient;
     private final RestClient oauthRestClient;
     private final AppProperties appProperties;
-    private final Map<String, GitHubSyncSnapshot.GitHubRateLimitInfo> rateLimitsByScope = new ConcurrentHashMap<>();
+    private final GitHubRateLimitStateRepository rateLimitStateRepository;
+    private final TransactionTemplate requiresNewTx;
+    private final Map<String, ScopeQuotaSnapshot> quotaByScope = new ConcurrentHashMap<>();
 
     public GitHubIntegrationClient(RestClient.Builder restClientBuilder, AppProperties appProperties) {
+        this(restClientBuilder, appProperties, null, null);
+    }
+
+    @Autowired
+    public GitHubIntegrationClient(
+            RestClient.Builder restClientBuilder,
+            AppProperties appProperties,
+            GitHubRateLimitStateRepository rateLimitStateRepository,
+            PlatformTransactionManager transactionManager
+    ) {
         this.appProperties = appProperties;
+        this.rateLimitStateRepository = rateLimitStateRepository;
+        if (transactionManager != null) {
+            TransactionTemplate template = new TransactionTemplate(transactionManager);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTx = template;
+        } else {
+            this.requiresNewTx = null;
+        }
         this.apiRestClient = restClientBuilder
             .baseUrl(appProperties.getGithub().getApiBaseUrl())
             .defaultHeader(HttpHeaders.ACCEPT, "application/vnd.github+json")
@@ -67,50 +105,198 @@ public class GitHubIntegrationClient {
     }
 
     public GitHubSyncSnapshot fetchRepositorySnapshot(String fullName, String userAccessToken) {
+        return fetchRepositorySnapshot(fullName, userAccessToken, GitHubSyncCursor.empty(), null);
+    }
+
+    public GitHubSyncSnapshot fetchRepositorySnapshot(
+            String fullName,
+            String userAccessToken,
+            GitHubSyncCursor cursor,
+            Consumer<String> progressCallback
+    ) {
+        GitHubSyncCursor effectiveCursor = cursor != null ? cursor : GitHubSyncCursor.empty();
         String effectiveToken = resolveToken(userAccessToken);
+        assertQuotaAvailable(effectiveToken);
+
+        String ownerLogin = null;
+        String defaultBranch = "main";
+        String primaryLanguage = null;
+        String description = null;
+        boolean isPrivate = false;
+        int starsCount = 0;
+        int forksCount = 0;
+        int openIssuesCount = 0;
+
+        boolean metadataSucceeded = false;
+        boolean branchesSucceeded = false;
+        boolean commitsSucceeded = false;
+        boolean pullRequestsSucceeded = false;
+        boolean issuesSucceeded = false;
+
+        List<String> branchNames = List.of();
+        List<GitHubSyncSnapshot.GitHubCommitData> commits = List.of();
+        List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests = List.of();
+        List<GitHubSyncSnapshot.GitHubIssueData> issues = List.of();
+        Instant maxCommitAt = null;
+        Instant maxPrUpdatedAt = null;
+        Instant maxIssueUpdatedAt = null;
+
         try {
+            reportProgress(progressCallback, "Fetching repository metadata");
             JsonNode repoNode = getJson("/repos/" + fullName, effectiveToken);
             if (repoNode == null || repoNode.isNull()) {
                 throw new ExternalIntegrationException("GitHub repository not found: " + fullName);
             }
+            ownerLogin = nullableText(repoNode.path("owner").path("login"));
+            defaultBranch = repoNode.path("default_branch").asText("main");
+            primaryLanguage = nullableText(repoNode.path("language"));
+            description = truncate(nullableText(repoNode.path("description")), 500);
+            isPrivate = repoNode.path("private").asBoolean(false);
+            starsCount = repoNode.path("stargazers_count").asInt(0);
+            forksCount = repoNode.path("forks_count").asInt(0);
+            openIssuesCount = repoNode.path("open_issues_count").asInt(0);
+            metadataSucceeded = true;
 
             int maxPages = Math.max(1, appProperties.getGithub().getMaxSyncPages());
-            List<String> branchNames = fetchBranches(fullName, effectiveToken);
-            List<GitHubSyncSnapshot.GitHubCommitData> commits = fetchCommitsPaginated(fullName, effectiveToken, maxPages);
-            List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests = fetchPullRequestsPaginated(fullName, effectiveToken, maxPages);
-            List<GitHubSyncSnapshot.GitHubIssueData> issues = fetchIssuesPaginated(fullName, effectiveToken, maxPages);
+
+            reportProgress(progressCallback, "Fetching branches");
+            branchNames = fetchBranches(fullName, effectiveToken, maxPages);
+            branchesSucceeded = true;
+
+            reportProgress(progressCallback, "Fetching commits");
+            StageListResult<GitHubSyncSnapshot.GitHubCommitData> commitRes =
+                fetchCommitsPaginated(fullName, effectiveToken, maxPages, effectiveCursor);
+            commits = commitRes.items();
+            maxCommitAt = commitRes.maxCursorAt();
+            commitsSucceeded = true;
+
+            reportProgress(progressCallback, "Fetching pull requests");
+            StageListResult<GitHubSyncSnapshot.GitHubPullRequestData> prRes =
+                fetchPullRequestsPaginated(fullName, effectiveToken, maxPages, effectiveCursor);
+            pullRequests = prRes.items();
+            maxPrUpdatedAt = prRes.maxCursorAt();
+            pullRequestsSucceeded = true;
+
+            reportProgress(progressCallback, "Fetching issues");
+            StageListResult<GitHubSyncSnapshot.GitHubIssueData> issueRes =
+                fetchIssuesPaginated(fullName, effectiveToken, maxPages, effectiveCursor);
+            issues = issueRes.items();
+            maxIssueUpdatedAt = issueRes.maxCursorAt();
+            issuesSucceeded = true;
 
             return new GitHubSyncSnapshot(
-                nullableText(repoNode.path("owner").path("login")),
-                repoNode.path("default_branch").asText("main"),
-                nullableText(repoNode.path("language")),
-                truncate(nullableText(repoNode.path("description")), 500),
-                repoNode.path("private").asBoolean(false),
-                repoNode.path("stargazers_count").asInt(0),
-                repoNode.path("forks_count").asInt(0),
-                repoNode.path("open_issues_count").asInt(0),
+                ownerLogin,
+                defaultBranch,
+                primaryLanguage,
+                description,
+                isPrivate,
+                starsCount,
+                forksCount,
+                openIssuesCount,
                 branchNames.size(),
                 branchNames,
                 commits,
                 pullRequests,
                 issues,
-                getLastRateLimit(userAccessToken)
+                getLastRateLimit(userAccessToken),
+                new GitHubSyncSnapshot.StageSyncOutcome(
+                    metadataSucceeded,
+                    branchesSucceeded,
+                    commitsSucceeded,
+                    pullRequestsSucceeded,
+                    issuesSucceeded,
+                    maxCommitAt,
+                    maxPrUpdatedAt,
+                    maxIssueUpdatedAt
+                )
             );
         } catch (ExternalIntegrationException ex) {
+            if (commitsSucceeded || pullRequestsSucceeded) {
+                GitHubSyncSnapshot partialSnapshot = new GitHubSyncSnapshot(
+                    ownerLogin,
+                    defaultBranch,
+                    primaryLanguage,
+                    description,
+                    isPrivate,
+                    starsCount,
+                    forksCount,
+                    openIssuesCount,
+                    branchNames.size(),
+                    branchNames,
+                    commitsSucceeded ? commits : List.of(),
+                    pullRequestsSucceeded ? pullRequests : List.of(),
+                    List.of(),
+                    getLastRateLimit(userAccessToken),
+                    new GitHubSyncSnapshot.StageSyncOutcome(
+                        metadataSucceeded,
+                        branchesSucceeded,
+                        commitsSucceeded,
+                        pullRequestsSucceeded,
+                        false,
+                        commitsSucceeded ? maxCommitAt : null,
+                        pullRequestsSucceeded ? maxPrUpdatedAt : null,
+                        null
+                    )
+                );
+                Instant retryAt = ex instanceof GitHubRateLimitException rle ? rle.getRetryAt() : null;
+                boolean rateLimited = ex instanceof GitHubRateLimitException;
+                boolean unauthorized = ex instanceof GitHubUnauthorizedException;
+                throw new GitHubPartialSyncException(
+                    ex.getMessage(),
+                    partialSnapshot,
+                    retryAt,
+                    rateLimited,
+                    unauthorized,
+                    ex
+                );
+            }
             throw ex;
         } catch (RestClientException ex) {
-            throw translateTransportException("Failed to sync repository from GitHub API", ex);
+            ExternalIntegrationException translated = translateTransportException("Failed to sync repository from GitHub API", ex);
+            if (commitsSucceeded || pullRequestsSucceeded) {
+                GitHubSyncSnapshot partialSnapshot = new GitHubSyncSnapshot(
+                    ownerLogin,
+                    defaultBranch,
+                    primaryLanguage,
+                    description,
+                    isPrivate,
+                    starsCount,
+                    forksCount,
+                    openIssuesCount,
+                    branchNames.size(),
+                    branchNames,
+                    commitsSucceeded ? commits : List.of(),
+                    pullRequestsSucceeded ? pullRequests : List.of(),
+                    List.of(),
+                    getLastRateLimit(userAccessToken),
+                    new GitHubSyncSnapshot.StageSyncOutcome(
+                        metadataSucceeded,
+                        branchesSucceeded,
+                        commitsSucceeded,
+                        pullRequestsSucceeded,
+                        false,
+                        commitsSucceeded ? maxCommitAt : null,
+                        pullRequestsSucceeded ? maxPrUpdatedAt : null,
+                        null
+                    )
+                );
+                throw new GitHubPartialSyncException(
+                    translated.getMessage(), partialSnapshot, null, false, false, translated
+                );
+            }
+            throw translated;
         }
     }
 
     public PullRequestDiffPayload fetchPullRequestDiff(String fullName, int prNumber, String userAccessToken) {
         String effectiveToken = resolveToken(userAccessToken);
+        assertQuotaAvailable(effectiveToken);
         try {
             JsonNode prNode = getJson("/repos/" + fullName + "/pulls/" + prNumber, effectiveToken);
             if (prNode == null || prNode.isNull()) {
                 throw new ExternalIntegrationException("GitHub pull request #" + prNumber + " not found in " + fullName);
             }
-            JsonNode filesNode = getJson("/repos/" + fullName + "/pulls/" + prNumber + "/files?per_page=30", effectiveToken);
+            JsonNode filesNode = getJson("/repos/" + fullName + "/pulls/" + prNumber + "/files?per_page=100", effectiveToken);
             List<PullRequestDiffFile> files = new ArrayList<>();
             if (filesNode != null && filesNode.isArray()) {
                 for (JsonNode file : filesNode) {
@@ -195,6 +381,7 @@ public class GitHubIntegrationClient {
         int safePage = Math.max(1, page);
         int safePerPage = Math.min(Math.max(1, perPage), 50);
         String effectiveToken = resolveToken(userAccessToken);
+        assertQuotaAvailable(effectiveToken);
 
         List<GitHubRemoteRepoPageResponse.GitHubRemoteRepoItem> items = new ArrayList<>();
         boolean hasNext = false;
@@ -255,49 +442,126 @@ public class GitHubIntegrationClient {
     }
 
     public GitHubSyncSnapshot.GitHubRateLimitInfo getLastRateLimit(String userAccessToken) {
-        String effectiveToken = resolveToken(userAccessToken);
-        return rateLimitsByScope.get(scopeKey(effectiveToken));
+        ScopeQuotaSnapshot snapshot = resolveQuotaSnapshot(scopeKey(resolveToken(userAccessToken)));
+        return snapshot != null ? snapshot.info() : null;
     }
 
-    private List<String> fetchBranches(String fullName, String token) {
+    public Optional<Instant> getActiveCooldown(String userAccessToken) {
+        ScopeQuotaSnapshot snapshot = resolveQuotaSnapshot(scopeKey(resolveToken(userAccessToken)));
+        if (snapshot == null) {
+            return Optional.empty();
+        }
+        Instant now = Instant.now();
+        if (snapshot.blockedUntil() != null && snapshot.blockedUntil().isAfter(now)) {
+            return Optional.of(snapshot.blockedUntil());
+        }
+        GitHubSyncSnapshot.GitHubRateLimitInfo info = snapshot.info();
+        if (info != null && info.remaining() <= 0 && info.resetAt() != null && info.resetAt().isAfter(now)) {
+            return Optional.of(info.resetAt());
+        }
+        return Optional.empty();
+    }
+
+    public void assertQuotaAvailable(String userOrResolvedToken) {
+        String resolved = resolveToken(userOrResolvedToken);
+        String scope = scopeKey(resolved);
+        ScopeQuotaSnapshot snapshot = resolveQuotaSnapshot(scope);
+        if (snapshot == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        if (snapshot.blockedUntil() != null && snapshot.blockedUntil().isAfter(now)) {
+            String reason = StringUtils.hasText(snapshot.lastErrorReason())
+                ? snapshot.lastErrorReason()
+                : "GitHub API rate limit cooldown active. Next eligible retry at " + snapshot.blockedUntil();
+            throw new GitHubRateLimitException(
+                reason, snapshot.blockedUntil(), snapshot.info(), false, 429
+            );
+        }
+        GitHubSyncSnapshot.GitHubRateLimitInfo info = snapshot.info();
+        if (info != null && info.remaining() <= 0 && info.resetAt() != null && info.resetAt().isAfter(now)) {
+            throw new GitHubRateLimitException(
+                "GitHub API rate limit exceeded. Resets at " + info.resetAt(),
+                info.resetAt(), info, false, 403
+            );
+        }
+    }
+
+    private List<String> fetchBranches(String fullName, String token, int maxPages) {
         List<String> names = new ArrayList<>();
-        ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/branches?per_page=30", token);
-        JsonNode node = entity.getBody();
-        if (node != null && node.isArray()) {
+        for (int page = 1; page <= maxPages; page++) {
+            ResponseEntity<JsonNode> entity = getJsonEntity(
+                "/repos/" + fullName + "/branches?per_page=" + PER_PAGE + "&page=" + page,
+                token
+            );
+            JsonNode node = entity.getBody();
+            if (node == null || !node.isArray() || node.isEmpty()) {
+                break;
+            }
             for (JsonNode branch : node) {
                 String branchName = nullableText(branch.path("name"));
                 if (StringUtils.hasText(branchName)) {
                     names.add(branchName);
                 }
             }
+            if (!hasNextPage(entity.getHeaders())) {
+                break;
+            }
         }
         return names;
     }
 
-    private List<GitHubSyncSnapshot.GitHubCommitData> fetchCommitsPaginated(String fullName, String token, int maxPages) {
+    private StageListResult<GitHubSyncSnapshot.GitHubCommitData> fetchCommitsPaginated(
+            String fullName,
+            String token,
+            int maxPages,
+            GitHubSyncCursor cursor
+    ) {
         List<GitHubSyncSnapshot.GitHubCommitData> commits = new ArrayList<>();
+        Instant maxCommitAt = cursor.commitSince();
         int detailFetches = 0;
+
+        String sinceParam = cursor.commitSince() != null
+            ? "&since=" + UriUtils.encodeQueryParam(cursor.commitSince().toString(), StandardCharsets.UTF_8)
+            : "";
+
         for (int page = 1; page <= maxPages; page++) {
-            ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/commits?per_page=30&page=" + page, token);
+            ResponseEntity<JsonNode> entity = getJsonEntity(
+                "/repos/" + fullName + "/commits?per_page=" + PER_PAGE + "&page=" + page + sinceParam,
+                token
+            );
             JsonNode node = entity.getBody();
             if (node == null || !node.isArray() || node.isEmpty()) {
                 break;
             }
+            boolean allKnownOnPage = true;
             for (JsonNode item : node) {
                 String sha = item.path("sha").asText(null);
                 if (sha == null) {
                     continue;
                 }
+                boolean alreadyKnownSha = cursor.knownCommitShas() != null && cursor.knownCommitShas().contains(sha);
+                boolean alreadyEnrichedSha = cursor.knownEnrichedCommitShas() != null && cursor.knownEnrichedCommitShas().contains(sha);
+                if (!alreadyKnownSha) {
+                    allKnownOnPage = false;
+                }
+
                 JsonNode commitInfo = item.path("commit");
                 JsonNode authorInfo = commitInfo.path("author");
                 String committedAtStr = authorInfo.path("date").asText(null);
                 Instant committedAt = committedAtStr != null ? Instant.parse(committedAtStr) : Instant.now();
+                if (maxCommitAt == null || committedAt.isAfter(maxCommitAt)) {
+                    maxCommitAt = committedAt;
+                }
 
                 int additions = item.path("stats").path("additions").asInt(0);
                 int deletions = item.path("stats").path("deletions").asInt(0);
                 int changedFiles = item.path("files").isArray() ? item.path("files").size() : 0;
 
-                if (item.path("stats").isMissingNode() && detailFetches < MAX_COMMIT_DETAIL_FETCHES && hasHealthyRateLimit(token)) {
+                if (item.path("stats").isMissingNode()
+                        && !alreadyEnrichedSha
+                        && detailFetches < MAX_COMMIT_DETAIL_FETCHES
+                        && hasHealthyRateLimit(token)) {
                     detailFetches++;
                     JsonNode detail = safeGetDetailJson("/repos/" + fullName + "/commits/" + sha, token);
                     if (detail != null) {
@@ -320,27 +584,47 @@ public class GitHubIntegrationClient {
                     changedFiles
                 ));
             }
-            if (!hasNextPage(entity.getHeaders())) {
+            if ((cursor.commitSince() != null && allKnownOnPage) || !hasNextPage(entity.getHeaders())) {
                 break;
             }
         }
-        return commits;
+        return new StageListResult<>(commits, maxCommitAt);
     }
 
-    private List<GitHubSyncSnapshot.GitHubPullRequestData> fetchPullRequestsPaginated(String fullName, String token, int maxPages) {
+    private StageListResult<GitHubSyncSnapshot.GitHubPullRequestData> fetchPullRequestsPaginated(
+            String fullName,
+            String token,
+            int maxPages,
+            GitHubSyncCursor cursor
+    ) {
         List<GitHubSyncSnapshot.GitHubPullRequestData> pullRequests = new ArrayList<>();
+        Instant maxPrUpdatedAt = cursor.prUpdatedSince();
         int detailFetches = 0;
+
         for (int page = 1; page <= maxPages; page++) {
-            ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/pulls?state=all&per_page=30&page=" + page, token);
+            ResponseEntity<JsonNode> entity = getJsonEntity(
+                "/repos/" + fullName + "/pulls?state=all&sort=updated&direction=desc&per_page=" + PER_PAGE + "&page=" + page,
+                token
+            );
             JsonNode node = entity.getBody();
             if (node == null || !node.isArray() || node.isEmpty()) {
                 break;
             }
+            boolean reachedCursor = false;
             for (JsonNode pr : node) {
                 int number = pr.path("number").asInt(0);
                 if (number <= 0) {
                     continue;
                 }
+                Instant updatedAt = parseNullableInstant(pr.path("updated_at").asText(null));
+                if (cursor.prUpdatedSince() != null && updatedAt != null && !updatedAt.isAfter(cursor.prUpdatedSince())) {
+                    reachedCursor = true;
+                    break;
+                }
+                if (updatedAt != null && (maxPrUpdatedAt == null || updatedAt.isAfter(maxPrUpdatedAt))) {
+                    maxPrUpdatedAt = updatedAt;
+                }
+
                 String rawState = pr.path("state").asText("open");
                 String mergedAtStr = pr.path("merged_at").asText(null);
                 String closedAtStr = pr.path("closed_at").asText(null);
@@ -361,7 +645,14 @@ public class GitHubIntegrationClient {
                 int deletions = pr.path("deletions").asInt(0);
                 int reviewComments = pr.path("review_comments").asInt(0) + pr.path("comments").asInt(0);
 
-                if (pr.path("additions").isMissingNode() && detailFetches < MAX_PR_DETAIL_FETCHES && hasHealthyRateLimit(token)) {
+                boolean skipEnrichedTerminal = (state == PullRequestState.MERGED || state == PullRequestState.CLOSED)
+                    && cursor.knownTerminalEnrichedPrNumbers() != null
+                    && cursor.knownTerminalEnrichedPrNumbers().contains(number);
+
+                if (pr.path("additions").isMissingNode()
+                        && !skipEnrichedTerminal
+                        && detailFetches < MAX_PR_DETAIL_FETCHES
+                        && hasHealthyRateLimit(token)) {
                     detailFetches++;
                     JsonNode detail = safeGetDetailJson("/repos/" + fullName + "/pulls/" + number, token);
                     if (detail != null) {
@@ -384,39 +675,43 @@ public class GitHubIntegrationClient {
                     parseNullableInstant(pr.path("created_at").asText(null)),
                     additions,
                     deletions,
-                    reviewComments
+                    reviewComments,
+                    updatedAt
                 ));
             }
-            if (!hasNextPage(entity.getHeaders())) {
+            if (reachedCursor || !hasNextPage(entity.getHeaders())) {
                 break;
             }
         }
-        return pullRequests;
+        return new StageListResult<>(pullRequests, maxPrUpdatedAt);
     }
 
-    private boolean hasHealthyRateLimit(String token) {
-        GitHubSyncSnapshot.GitHubRateLimitInfo info = rateLimitsByScope.get(scopeKey(token));
-        return info == null || info.remaining() > MIN_RATE_LIMIT_RESERVE;
-    }
-
-    private JsonNode safeGetDetailJson(String uri, String token) {
-        try {
-            return getJson(uri, token);
-        } catch (ExternalIntegrationException | RestClientException ex) {
-            log.debug("Skipping optional GitHub detail enrichment for {}: {}", uri, ex.getMessage());
-            return null;
-        }
-    }
-
-    private List<GitHubSyncSnapshot.GitHubIssueData> fetchIssuesPaginated(String fullName, String token, int maxPages) {
+    private StageListResult<GitHubSyncSnapshot.GitHubIssueData> fetchIssuesPaginated(
+            String fullName,
+            String token,
+            int maxPages,
+            GitHubSyncCursor cursor
+    ) {
         List<GitHubSyncSnapshot.GitHubIssueData> issues = new ArrayList<>();
+        Instant maxIssueUpdatedAt = cursor.issueUpdatedSince();
+        String sinceParam = cursor.issueUpdatedSince() != null
+            ? "&since=" + UriUtils.encodeQueryParam(cursor.issueUpdatedSince().toString(), StandardCharsets.UTF_8)
+            : "";
+
         for (int page = 1; page <= maxPages; page++) {
-            ResponseEntity<JsonNode> entity = getJsonEntity("/repos/" + fullName + "/issues?state=all&per_page=30&page=" + page, token);
+            ResponseEntity<JsonNode> entity = getJsonEntity(
+                "/repos/" + fullName + "/issues?state=all&sort=updated&direction=desc&per_page=" + PER_PAGE + "&page=" + page + sinceParam,
+                token
+            );
             JsonNode node = entity.getBody();
             if (node == null || !node.isArray() || node.isEmpty()) {
                 break;
             }
             for (JsonNode item : node) {
+                Instant updatedAt = parseNullableInstant(item.path("updated_at").asText(null));
+                if (updatedAt != null && (maxIssueUpdatedAt == null || updatedAt.isAfter(maxIssueUpdatedAt))) {
+                    maxIssueUpdatedAt = updatedAt;
+                }
                 // GitHub /issues endpoint also returns PRs with a "pull_request" object; skip PRs here
                 if (!item.path("pull_request").isMissingNode() && !item.path("pull_request").isNull()) {
                     continue;
@@ -434,7 +729,7 @@ public class GitHubIntegrationClient {
                     for (JsonNode label : labelsNode) {
                         String labelName = nullableText(label.path("name"));
                         if (labelName != null) {
-                            labels.add(labelName.toLowerCase());
+                            labels.add(labelName.toLowerCase(Locale.ROOT));
                         }
                     }
                 }
@@ -455,7 +750,33 @@ public class GitHubIntegrationClient {
                 break;
             }
         }
-        return issues;
+        return new StageListResult<>(issues, maxIssueUpdatedAt);
+    }
+
+    private boolean hasHealthyRateLimit(String token) {
+        ScopeQuotaSnapshot snapshot = resolveQuotaSnapshot(scopeKey(token));
+        if (snapshot == null) {
+            return true;
+        }
+        Instant now = Instant.now();
+        if (snapshot.blockedUntil() != null && snapshot.blockedUntil().isAfter(now)) {
+            return false;
+        }
+        GitHubSyncSnapshot.GitHubRateLimitInfo info = snapshot.info();
+        int reserve = Math.max(0, appProperties.getGithub().getMinRateLimitReserve());
+        return info == null || info.remaining() > reserve;
+    }
+
+    private JsonNode safeGetDetailJson(String uri, String token) {
+        try {
+            return getJson(uri, token);
+        } catch (GitHubRateLimitException | GitHubUnauthorizedException ex) {
+            // Never swallow quota exhaustion or invalid token errors; abort further calls immediately
+            throw ex;
+        } catch (ExternalIntegrationException | RestClientException ex) {
+            log.debug("Skipping optional GitHub detail enrichment for {}: {}", uri, ex.getMessage());
+            return null;
+        }
     }
 
     private GitHubRemoteRepoPageResponse.GitHubRemoteRepoItem toRemoteRepoItem(JsonNode repo, Set<String> imported) {
@@ -473,7 +794,7 @@ public class GitHubIntegrationClient {
             repo.path("stargazers_count").asInt(0),
             repo.path("forks_count").asInt(0),
             repo.path("open_issues_count").asInt(0),
-            imported.contains(fullName.toLowerCase())
+            imported.contains(fullName.toLowerCase(Locale.ROOT))
         );
     }
 
@@ -483,34 +804,122 @@ public class GitHubIntegrationClient {
 
     private ResponseEntity<JsonNode> getJsonEntity(String uri, String token) {
         String scope = scopeKey(token);
-        try {
-            RestClient.RequestHeadersSpec<?> request = apiRestClient.get().uri(uri);
-            if (StringUtils.hasText(token)) {
-                request = request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
-            }
-            ResponseEntity<JsonNode> response = request.retrieve().toEntity(JsonNode.class);
-            captureRateLimit(response.getHeaders(), scope);
-            return response;
-        } catch (HttpClientErrorException ex) {
-            captureRateLimit(ex.getResponseHeaders(), scope);
-            HttpStatusCode status = ex.getStatusCode();
-            if (status.value() == 403 || status.value() == 429) {
-                String remaining = ex.getResponseHeaders() != null ? ex.getResponseHeaders().getFirst("X-RateLimit-Remaining") : null;
-                if ("0".equals(remaining) || status.value() == 429) {
-                    GitHubSyncSnapshot.GitHubRateLimitInfo rl = rateLimitsByScope.get(scope);
-                    String resetInfo = rl != null && rl.resetAt() != null ? " Resets at " + rl.resetAt() : "";
-                    throw new ExternalIntegrationException("GitHub API rate limit exceeded." + resetInfo, ex);
+        int maxRetries = Math.max(0, appProperties.getGithub().getMaxTransientRetries());
+        int attempt = 0;
+
+        while (true) {
+            try {
+                RestClient.RequestHeadersSpec<?> request = apiRestClient.get().uri(uri);
+                if (StringUtils.hasText(token)) {
+                    request = request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
                 }
+                ResponseEntity<JsonNode> response = request.retrieve().toEntity(JsonNode.class);
+                recordSuccessHeaders(response.getHeaders(), scope);
+                return response;
+            } catch (HttpClientErrorException ex) {
+                HttpStatusCode status = ex.getStatusCode();
+                HttpHeaders headers = ex.getResponseHeaders();
+                GitHubSyncSnapshot.GitHubRateLimitInfo capturedInfo = parseRateLimitHeaders(headers);
+
+                if (status.value() == 401) {
+                    throw new GitHubUnauthorizedException(
+                        "GitHub token is invalid or expired. Please reconnect GitHub OAuth.", ex
+                    );
+                }
+                if (status.value() == 403 || status.value() == 429) {
+                    throw handleRateLimitOrForbidden(status.value(), headers, ex.getResponseBodyAsString(), capturedInfo, scope, ex);
+                }
+                if (capturedInfo != null) {
+                    persistScopeState(scope, capturedInfo, null, null);
+                }
+                if (status.value() == 404) {
+                    throw new ExternalIntegrationException("GitHub resource not found for path: " + uri, ex);
+                }
+                throw new ExternalIntegrationException("GitHub API returned HTTP " + status.value() + ": " + ex.getStatusText(), ex);
+            } catch (HttpServerErrorException | ResourceAccessException ex) {
+                if (attempt < maxRetries) {
+                    attempt++;
+                    sleepBackoffWithJitter(attempt);
+                    continue;
+                }
+                throw translateTransportException("Failed to reach GitHub API", ex);
+            } catch (RestClientException ex) {
+                throw translateTransportException("Failed to reach GitHub API", ex);
             }
-            if (status.value() == 404) {
-                throw new ExternalIntegrationException("GitHub resource not found for path: " + uri, ex);
+        }
+    }
+
+    private ExternalIntegrationException handleRateLimitOrForbidden(
+            int statusCode,
+            HttpHeaders headers,
+            String body,
+            GitHubSyncSnapshot.GitHubRateLimitInfo headerInfo,
+            String scope,
+            HttpClientErrorException ex
+    ) {
+        String bodyLower = body != null ? body.toLowerCase(Locale.ROOT) : "";
+        String remainingHeader = headers != null ? headers.getFirst("X-RateLimit-Remaining") : null;
+        Instant retryAfterAt = parseRetryAfter(headers);
+
+        boolean primaryLimit = (statusCode == 403 && "0".equals(remainingHeader))
+            || (statusCode == 403 && bodyLower.contains("api rate limit exceeded") && !bodyLower.contains("secondary"));
+        boolean secondaryLimit = statusCode == 403 && !primaryLimit
+            && (retryAfterAt != null
+                || bodyLower.contains("secondary rate limit")
+                || bodyLower.contains("abuse detection")
+                || bodyLower.contains("wait a few minutes"));
+        boolean tooManyRequests = statusCode == 429;
+
+        if (primaryLimit || secondaryLimit || tooManyRequests) {
+            Instant resetAt = headerInfo != null ? headerInfo.resetAt() : null;
+            Instant defaultCooldown = Instant.now().plusSeconds(
+                Math.max(10, appProperties.getGithub().getSecondaryRateLimitCooldownSeconds())
+            );
+            Instant effectiveRetryAt;
+            if (primaryLimit) {
+                effectiveRetryAt = resetAt != null ? resetAt : (retryAfterAt != null ? retryAfterAt : defaultCooldown);
+            } else {
+                effectiveRetryAt = retryAfterAt != null ? retryAfterAt : defaultCooldown;
             }
-            if (status.value() == 401) {
-                throw new ExternalIntegrationException("GitHub token is invalid or expired. Please reconnect GitHub OAuth.", ex);
+
+            String message;
+            if (secondaryLimit) {
+                message = "GitHub secondary rate limit triggered. Retry after " + effectiveRetryAt;
+            } else if (tooManyRequests) {
+                message = "GitHub API returned HTTP 429 rate limit exceeded. Retry after " + effectiveRetryAt;
+            } else {
+                message = "GitHub API rate limit exceeded."
+                    + (resetAt != null ? " Resets at " + resetAt : " Retry after " + effectiveRetryAt);
             }
-            throw new ExternalIntegrationException("GitHub API returned HTTP " + status.value() + ": " + ex.getStatusText(), ex);
-        } catch (RestClientException ex) {
-            throw translateTransportException("Failed to reach GitHub API", ex);
+
+            GitHubSyncSnapshot.GitHubRateLimitInfo effectiveInfo = headerInfo;
+            if (effectiveInfo == null && primaryLimit) {
+                effectiveInfo = new GitHubSyncSnapshot.GitHubRateLimitInfo(0, 0, effectiveRetryAt);
+            }
+            persistScopeState(scope, effectiveInfo, effectiveRetryAt, message);
+            return new GitHubRateLimitException(message, effectiveRetryAt, effectiveInfo, secondaryLimit, statusCode, ex);
+        }
+
+        if (headerInfo != null) {
+            persistScopeState(scope, headerInfo, null, null);
+        }
+        return new ExternalIntegrationException(
+            "GitHub API denied access (HTTP 403). Verify repository visibility and OAuth permissions.", ex
+        );
+    }
+
+    private void sleepBackoffWithJitter(int attempt) {
+        long baseMs = appProperties.getGithub().getInitialBackoffMs();
+        if (baseMs <= 0) {
+            return;
+        }
+        long exponential = baseMs * (1L << Math.max(0, attempt - 1));
+        long jitter = ThreadLocalRandom.current().nextLong(0L, Math.max(1L, baseMs / 2 + 1));
+        long sleepMs = Math.min(exponential + jitter, 5000L);
+        try {
+            Thread.sleep(sleepMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -552,7 +961,7 @@ public class GitHubIntegrationClient {
                 return true;
             }
             String message = cursor.getMessage();
-            if (message != null && message.toLowerCase().contains("timed out")) {
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("timed out")) {
                 return true;
             }
             cursor = cursor.getCause();
@@ -560,21 +969,136 @@ public class GitHubIntegrationClient {
         return false;
     }
 
-    private void captureRateLimit(HttpHeaders headers, String scope) {
-        if (headers == null) {
+    private void recordSuccessHeaders(HttpHeaders headers, String scope) {
+        GitHubSyncSnapshot.GitHubRateLimitInfo info = parseRateLimitHeaders(headers);
+        if (info == null) {
             return;
+        }
+        Instant blockedUntil = (info.remaining() <= 0 && info.resetAt() != null && info.resetAt().isAfter(Instant.now()))
+            ? info.resetAt()
+            : null;
+        persistScopeState(scope, info, blockedUntil, null);
+    }
+
+    private GitHubSyncSnapshot.GitHubRateLimitInfo parseRateLimitHeaders(HttpHeaders headers) {
+        if (headers == null) {
+            return null;
         }
         String limitStr = headers.getFirst("X-RateLimit-Limit");
         String remainingStr = headers.getFirst("X-RateLimit-Remaining");
         String resetStr = headers.getFirst("X-RateLimit-Reset");
         if (limitStr != null && remainingStr != null) {
             try {
-                int limit = Integer.parseInt(limitStr);
-                int remaining = Integer.parseInt(remainingStr);
-                Instant resetAt = resetStr != null ? Instant.ofEpochSecond(Long.parseLong(resetStr)) : null;
-                rateLimitsByScope.put(scope, new GitHubSyncSnapshot.GitHubRateLimitInfo(limit, remaining, resetAt));
+                int limit = Integer.parseInt(limitStr.trim());
+                int remaining = Integer.parseInt(remainingStr.trim());
+                Instant resetAt = StringUtils.hasText(resetStr)
+                    ? Instant.ofEpochSecond(Long.parseLong(resetStr.trim()))
+                    : null;
+                return new GitHubSyncSnapshot.GitHubRateLimitInfo(limit, remaining, resetAt);
             } catch (NumberFormatException ignored) {
-                // Ignore malformed rate-limit header
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private Instant parseRetryAfter(HttpHeaders headers) {
+        if (headers == null) {
+            return null;
+        }
+        String raw = headers.getFirst(HttpHeaders.RETRY_AFTER);
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        try {
+            long delaySeconds = Long.parseLong(trimmed);
+            return Instant.now().plusSeconds(Math.max(1L, delaySeconds));
+        } catch (NumberFormatException ignored) {
+            try {
+                return ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+            } catch (DateTimeParseException ignoredDate) {
+                return null;
+            }
+        }
+    }
+
+    private void persistScopeState(
+            String scope,
+            GitHubSyncSnapshot.GitHubRateLimitInfo info,
+            Instant blockedUntil,
+            String errorReason
+    ) {
+        ScopeQuotaSnapshot existing = quotaByScope.get(scope);
+        GitHubSyncSnapshot.GitHubRateLimitInfo mergedInfo = info != null
+            ? info
+            : (existing != null ? existing.info() : null);
+        ScopeQuotaSnapshot updated = new ScopeQuotaSnapshot(mergedInfo, blockedUntil, truncate(errorReason, 380));
+        quotaByScope.put(scope, updated);
+
+        if (rateLimitStateRepository == null) {
+            return;
+        }
+        try {
+            Runnable saveAction = () -> {
+                GitHubRateLimitState state = rateLimitStateRepository.findByScopeKey(scope)
+                    .orElseGet(() -> {
+                        GitHubRateLimitState s = new GitHubRateLimitState();
+                        s.setScopeKey(scope);
+                        return s;
+                    });
+                if (mergedInfo != null) {
+                    state.setRateLimitLimit(mergedInfo.limit());
+                    state.setRateLimitRemaining(mergedInfo.remaining());
+                    state.setRateLimitResetAt(mergedInfo.resetAt());
+                }
+                state.setBlockedUntil(blockedUntil);
+                state.setLastErrorReason(truncate(errorReason, 380));
+                rateLimitStateRepository.save(state);
+            };
+            if (requiresNewTx != null) {
+                requiresNewTx.executeWithoutResult(status -> saveAction.run());
+            } else {
+                saveAction.run();
+            }
+        } catch (DataIntegrityViolationException ex) {
+            log.debug("Concurrent write on GitHub rate limit state for scope {}", scope);
+        } catch (RuntimeException ex) {
+            log.debug("Unable to persist GitHub rate limit state for scope {}: {}", scope, ex.getMessage());
+        }
+    }
+
+    private ScopeQuotaSnapshot resolveQuotaSnapshot(String scope) {
+        ScopeQuotaSnapshot cached = quotaByScope.get(scope);
+        if (rateLimitStateRepository == null) {
+            return cached;
+        }
+        try {
+            Optional<GitHubRateLimitState> persistedOpt = rateLimitStateRepository.findByScopeKey(scope);
+            if (persistedOpt.isPresent()) {
+                GitHubRateLimitState state = persistedOpt.get();
+                GitHubSyncSnapshot.GitHubRateLimitInfo info = (state.getRateLimitLimit() != null && state.getRateLimitRemaining() != null)
+                    ? new GitHubSyncSnapshot.GitHubRateLimitInfo(
+                        state.getRateLimitLimit(), state.getRateLimitRemaining(), state.getRateLimitResetAt()
+                    )
+                    : null;
+                ScopeQuotaSnapshot persistedSnapshot = new ScopeQuotaSnapshot(
+                    info, state.getBlockedUntil(), state.getLastErrorReason()
+                );
+                quotaByScope.put(scope, persistedSnapshot);
+                return persistedSnapshot;
+            }
+        } catch (RuntimeException ex) {
+            log.debug("Unable to load persisted GitHub rate limit state: {}", ex.getMessage());
+        }
+        return cached;
+    }
+
+    private void reportProgress(Consumer<String> progressCallback, String stage) {
+        if (progressCallback != null) {
+            try {
+                progressCallback.accept(stage);
+            } catch (RuntimeException ignored) {
             }
         }
     }
@@ -619,25 +1143,48 @@ public class GitHubIntegrationClient {
         return Instant.parse(raw);
     }
 
-    private String truncate(String value, int maxLen) {
-        if (value == null || value.length() <= maxLen) {
+    private String truncate(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
             return value;
         }
-        return value.substring(0, maxLen);
+        return value.substring(0, maxLength);
     }
 
-    public record OAuthTokenExchangeResult(String accessToken, String scope) {}
+    private record ScopeQuotaSnapshot(
+        GitHubSyncSnapshot.GitHubRateLimitInfo info,
+        Instant blockedUntil,
+        String lastErrorReason
+    ) {
+    }
 
-    public record GitHubUserProfile(long id, String login, String avatarUrl) {}
+    private record StageListResult<T>(
+        List<T> items,
+        Instant maxCursorAt
+    ) {
+    }
 
-    public record PullRequestDiffFile(String filename, String status, int additions, int deletions, String patch) {}
+    public record OAuthTokenExchangeResult(String accessToken, String scope) {
+    }
+
+    public record GitHubUserProfile(Long id, String login, String avatarUrl) {
+    }
 
     public record PullRequestDiffPayload(
-            int prNumber,
-            String title,
-            String description,
-            String sourceBranch,
-            String targetBranch,
-            List<PullRequestDiffFile> files
-    ) {}
+        int prNumber,
+        String title,
+        String description,
+        String sourceBranch,
+        String targetBranch,
+        List<PullRequestDiffFile> files
+    ) {
+    }
+
+    public record PullRequestDiffFile(
+        String filename,
+        String status,
+        int additions,
+        int deletions,
+        String patch
+    ) {
+    }
 }
