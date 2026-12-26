@@ -19,6 +19,7 @@ public class AppProperties {
     private final Ai ai = new Ai();
     private final SecurityMonitoring securityMonitoring = new SecurityMonitoring();
     private final Reports reports = new Reports();
+    private final DemoSeed demoSeed = new DemoSeed();
 
     public Security getSecurity() {
         return security;
@@ -54,6 +55,10 @@ public class AppProperties {
 
     public Reports getReports() {
         return reports;
+    }
+
+    public DemoSeed getDemoSeed() {
+        return demoSeed;
     }
 
     public static class Security {
@@ -563,6 +568,27 @@ public class AppProperties {
 
         public void setMaxRowsPerExport(int maxRowsPerExport) {
             this.maxRowsPerExport = maxRowsPerExport;
+        }
+    }
+
+    public static class DemoSeed {
+        private boolean enabled = false;
+        private String defaultPassword = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getDefaultPassword() {
+            return defaultPassword;
+        }
+
+        public void setDefaultPassword(String defaultPassword) {
+            this.defaultPassword = defaultPassword;
         }
     }
 }

@@ -15,6 +15,8 @@ import java.util.List;
 
 public interface SecurityEventRepository extends JpaRepository<SecurityEvent, Long>, JpaSpecificationExecutor<SecurityEvent> {
 
+    boolean existsByEventTypeAndTargetResourceAndSummary(SecurityEventType eventType, String targetResource, String summary);
+
     long countByOccurredAtAfter(Instant cutoff);
 
     long countByEventTypeAndOccurredAtAfter(SecurityEventType eventType, Instant cutoff);

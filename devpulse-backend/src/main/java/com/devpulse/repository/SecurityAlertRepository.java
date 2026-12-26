@@ -13,6 +13,8 @@ import java.util.Optional;
 
 public interface SecurityAlertRepository extends JpaRepository<SecurityAlert, Long> {
 
+    boolean existsByDedupKey(String dedupKey);
+
     Optional<SecurityAlert> findFirstByDedupKeyAndStatusInAndDetectedAtAfterOrderByDetectedAtDesc(
             String dedupKey,
             Collection<SecurityAlertStatus> statuses,

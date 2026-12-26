@@ -15,6 +15,9 @@ devpulse:
       secret: ${JWT_SECRET:ZGV2cHVsc2Utc2VjcmV0LWtleS1mb3ItbG9jYWwtZGV2ZWxvcG1lbnQtb25seS1jaGFuZ2UtaW4tcHJvZHVjdGlvbi0yMDI2}
   github:
     token-encryption-key: ${GITHUB_TOKEN_ENCRYPTION_KEY:ZGV2cHVsc2UtZ2l0aHViLXRva2VuLWVuY3J5cHRpb24tZGV2LWtleS0yMDI2}
+  demo-seed:
+    enabled: ${DEVPULSE_DEMO_SEED_ENABLED:false}
+    default-password: ${DEVPULSE_DEMO_SEED_PASSWORD:}
 
 logging:
   level:
